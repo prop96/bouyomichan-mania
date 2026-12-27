@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' version '8.7.3' }
+// 1.0 formal production build is deliberately unsigned. The owner signs outside Gradle.
+// Never accept a fixture or IDE-injected automatic signing configuration.
+if (['localFixture','qrProbe','transferProbe'].any {project.hasProperty(it)})
+ throw new GradleException('Fixture flags prohibited in formal build')
+if (project.properties.keySet().any {it.toString().startsWith('android.injected.signing.')})
+ throw new GradleException('Injected signing prohibited; assemble unsigned and owner signs separately')
+
+android {
+ namespace 'jp.nicoreader'
+ compileSdk 35
+ ndkVersion '28.2.13676358'
+ buildFeatures { buildConfig true }
+ sourceSets.main.java.srcDirs += project.hasProperty('localFixture') ? ['src/phoneFixture/java'] : ['src/phoneProduction/java']
+ defaultConfig {
+  buildConfigField 'boolean', 'LOCAL_FIXTURE', project.hasProperty('localFixture') ? 'true' : 'false'
+  manifestPlaceholders=[useClear: project.hasProperty('localFixture') ? 'true' : 'false']
+  applicationId 'jp.nicoreader.bouyomisingle'
+  if(project.hasProperty('qrProbe')){ if(!project.hasProperty('localFixture')) throw new GradleException('QR probe restricted to fixture'); applicationIdSuffix '.qrprobe' }
+  if(project.hasProperty('transferProbe')){
+   if(!project.hasProperty('localFixture')||!['source','target'].contains(project.property('transferProbe')))
+    throw new GradleException('transferProbe is restricted to source/target local fixture')
+   applicationIdSuffix '.transfer'+project.property('transferProbe')
+  }
+  minSdk 29
+  targetSdk 35
+  versionCode 81
+  versionName '1.0.2'
+ }
+ buildTypes { release { minifyEnabled false; debuggable false; signingConfig null } }
+ packaging { dex { useLegacyPackaging true }; jniLibs { useLegacyPackaging true }; resources { pickFirsts += ['META-INF/LICENSE','META-INF/NOTICE','META-INF/LICENSE.txt','META-INF/NOTICE.txt','META-INF/CONTRIBUTORS.md','META-INF/LICENSE.md'] } }
+}
+dependencies {
+ implementation('com.squareup.okhttp3:okhttp:4.12.0') { exclude group: 'org.jetbrains.kotlin' }
+ implementation fileTree(dir:'libs', include:['kuromoji-*.jar','kotlin-stdlib-*.jar','gson-*.jar','zxing-core-*.jar'])
+}
+
+
+
+
+

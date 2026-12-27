@@ -1,0 +1,53 @@
+{
+  "maven_runtime_debug": [
+    "com.squareup.okhttp3:okhttp:4.12.0",
+    "com.squareup.okio:okio:3.6.0 (Maven facade, no standalone JAR bundled)",
+    "com.squareup.okio:okio-jvm:3.6.0"
+  ],
+  "configuration": "./gradle --offline :app:dependencies --configuration debugRuntimeClasspath",
+  "artifacts": {
+    "okhttp-4.12.0.jar": {
+      "sha256": "b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0",
+      "notice_entries": [
+        "okhttp3/internal/publicsuffix/NOTICE"
+      ]
+    },
+    "okio-jvm-3.6.0.jar": {
+      "sha256": "67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412",
+      "notice_entries": []
+    },
+    "kotlin-stdlib-1.9.20.jar": {
+      "sha256": "28a35bcdff46d864f80f346a617e486284b208d17378c41900dfb1de95a90e6c",
+      "notice_entries": []
+    },
+    "kuromoji-core-0.9.0.jar": {
+      "sha256": "9dec317cab2879474d39bffea4f3f481288d87952c9b5e19d6897b0d5e0d3613"
+    },
+    "kuromoji-ipadic-0.9.0.jar": {
+      "sha256": "24909fd751c0b439f7af5131b080eb65bc85062f0c4977ca4a71c76abe74e0b6"
+    },
+    "zxing-core-3.5.3.jar": {
+      "sha256": "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82",
+      "license": "Apache-2.0",
+      "source": "https://github.com/zxing/zxing/tree/zxing-3.5.3",
+      "binary": "https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar"
+    },
+    "qrcode-generator-1.4.4/qrcode.js": {
+      "sha256": "18ae399f81182bc9de916e9c77b195df20cc58d6f2d55a62b085a299f1bf1780",
+      "license": "MIT",
+      "source": "https://github.com/kazuhikoarase/qrcode-generator",
+      "package": "https://registry.npmjs.org/qrcode-generator/-/qrcode-generator-1.4.4.tgz"
+    }
+  },
+  "public_suffix_list": {
+    "source": "https://publicsuffix.org/list/public_suffix_list.dat",
+    "okhttp_source_tag": "https://github.com/square/okhttp/tree/parent-4.12.0",
+    "license": "MPL-2.0",
+    "resource_path": "okhttp3/internal/publicsuffix/publicsuffixes.gz",
+    "gzip_sha256": "9af43e9995ec749e7a30eec4e5a87770d7e2027847084a07cca82060eff0c791",
+    "encoded_records_sha256": "5beda335cfa1a9a9f84c4d17f2267ad7304c3c23d14d41256032d78db274431f",
+    "normal_rules": 9499,
+    "exception_rules": 8,
+    "exact_editable_rules_sha256": "f89df560eca94035c553c0750b4db3d8fddfa007f9e4252aab059e13f3976d7e"
+  }
+}

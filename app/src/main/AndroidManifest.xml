@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
+ <uses-feature android:name="android.hardware.camera" android:required="false"/>
+ <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+ <application android:label="棒読みちゃんマニア" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:usesCleartextTraffic="${useClear}" android:allowBackup="false" android:fullBackupContent="@xml/phone_backup" android:dataExtractionRules="@xml/phone_extraction" android:theme="@style/RoseTheme">
+  <activity android:name=".SingleActivity" android:exported="true">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <activity android:name=".KickPairScanActivity" android:exported="false"/>
+  <activity android:name=".TwitCallbackActivity" android:exported="true" android:noHistory="true" android:excludeFromRecents="true">
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <data android:scheme="jp.nicoreader.bouyomisingle" android:host="oauth" android:path="/twitcasting"/>
+   </intent-filter>
+  </activity>
+  <service android:name=".SingleService" android:foregroundServiceType="mediaPlayback" android:stopWithTask="true" android:exported="false"/>
+ </application>
+</manifest>

@@ -1,0 +1,14 @@
+OkHttp 4.12.0 — Square, Inc. およびコントリビューター
+com.squareup.okhttp3:okhttp:4.12.0 / Apache License 2.0
+https://github.com/square/okhttp/tree/parent-4.12.0
+Public Suffix List の NOTICE は別に収録しています。
+
+Okio / Okio JVM 3.6.0 — Square, Inc. およびコントリビューター
+com.squareup.okio:okio:3.6.0 → com.squareup.okio:okio-jvm:3.6.0 / Apache License 2.0
+https://github.com/square/okio/tree/parent-3.6.0
+
+Kotlin Standard Library 1.9.20 — JetBrains およびコントリビューター
+org.jetbrains.kotlin:kotlin-stdlib:1.9.20 / Apache License 2.0
+https://github.com/JetBrains/kotlin/tree/v1.9.20
+
+上のバージョン・許諾表示は採用した Maven POM／JAR およびローカル取り込みの JAR を照合しました。ツールチェーンや Gradle プラグインはアプリに含まれません。

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+ <exclude domain="sharedpref" path="kick-phone-credentials-v1.xml"/>
+ <exclude domain="sharedpref" path="kick-relay-v1.xml"/>
+ <exclude domain="sharedpref" path="twit-auth.xml"/>
+</full-backup-content>

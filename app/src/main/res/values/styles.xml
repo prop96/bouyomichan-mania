@@ -1,0 +1,28 @@
+<resources>
+ <style name="RoseTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+  <item name="android:fontFamily">sans-serif</item>
+  <item name="android:textLocale">ja-JP</item>
+  <item name="android:windowBackground">#FFF1F4</item>
+  <item name="android:colorBackground">#FFF1F4</item>
+  <item name="android:colorAccent">#A64E70</item>
+  <item name="android:colorControlActivated">#A64E70</item>
+  <item name="android:colorControlNormal">#665966</item>
+  <item name="android:textColorPrimary">#362D3A</item>
+  <item name="android:textColorSecondary">#665966</item>
+  <item name="android:windowLightStatusBar">true</item>
+  <item name="android:windowLightNavigationBar">true</item>
+  <item name="android:statusBarColor">#FFF1F4</item>
+  <item name="android:navigationBarColor">#FFF1F4</item>
+  <item name="android:alertDialogTheme">@style/RoseDialog</item>
+ </style>
+ <style name="RoseDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+  <item name="android:windowBackground">@drawable/rose_dialog_bg</item>
+  <item name="android:fontFamily">sans-serif</item>
+  <item name="android:textLocale">ja-JP</item>
+  <item name="android:colorAccent">#A64E70</item>
+  <item name="android:colorControlActivated">#A64E70</item>
+  <item name="android:colorControlNormal">#665966</item>
+  <item name="android:textColorPrimary">#362D3A</item>
+  <item name="android:textColorSecondary">#665966</item>
+ </style>
+</resources>

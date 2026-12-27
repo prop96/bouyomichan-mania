@@ -1,0 +1,9 @@
+Mozilla Public Suffix List — MPL 2.0
+
+OkHttp 4.12.0 の JAR に含まれる okhttp3/internal/publicsuffix/publicsuffixes.gz は Public Suffix List からコンパイルされたデータです。
+原典（公開ソース）: https://publicsuffix.org/list/public_suffix_list.dat
+原典プロジェクト: https://github.com/publicsuffix/list
+採用 OkHttp バージョン: https://github.com/square/okhttp/tree/parent-4.12.0
+ライセンス: https://www.mozilla.org/en-US/MPL/2.0/
+
+本アプリと同じ版のソース ZIP の licenses/publicsuffixes-okhttp-4.12.0-exact-rules.dat に、実際に含まれるルールを編集可能なテキストで収録しています。元の2テーブルの順序・内容を保持し、例外ルールの ! を復元しています。上流の説明コメントはバイナリに含まれないため、この復元ファイルにはありません。
