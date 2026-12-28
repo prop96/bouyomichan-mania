@@ -24,8 +24,8 @@ android {
   }
   minSdk 29
   targetSdk 35
-  versionCode 81
-  versionName '1.0.2'
+  versionCode 85
+  versionName '1.0.3'
  }
  buildTypes { release { minifyEnabled false; debuggable false; signingConfig null } }
  packaging { dex { useLegacyPackaging true }; jniLibs { useLegacyPackaging true }; resources { pickFirsts += ['META-INF/LICENSE','META-INF/NOTICE','META-INF/LICENSE.txt','META-INF/NOTICE.txt','META-INF/CONTRIBUTORS.md','META-INF/LICENSE.md'] } }

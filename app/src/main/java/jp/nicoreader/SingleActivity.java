@@ -16,7 +16,7 @@ public final class SingleActivity extends Activity {
  private TextView status,reading,authStatus;
  private LinearLayout authBox, kickBox, kickGuide, firstSetup, details;
  private TextView outputNote;
- private KickPhonePanel kickPhonePanel;private TextView kickModeLabel;private Button kickRelaySettingsButton;
+ private KickPhonePanel kickPhonePanel;private TextView kickModeLabel;private Button kickRelaySettingsButton,kickRetryButton;
  private boolean pairCompletePending,kickStartConfigured; private android.app.AlertDialog pairCompleteDialog;
  private Button detailsButton;
  private boolean detailsOpen;
@@ -73,14 +73,16 @@ public final class SingleActivity extends Activity {
    if(TwitAuth.token(this)!=null)popup.getMenu().add(0,2,1,"ツイキャスの連携を削除").setEnabled(!busy);
    popup.getMenu().add(0,4,2,"Kick中継設定").setEnabled(!busy);
    popup.getMenu().add(0,6,3,"読み上げ設定の移行").setEnabled(!busy&&!ReadingState.active());
-   popup.getMenu().add(0,5,4,"ライセンス・著作権");
-   popup.getMenu().add(0,3,5,"アプリを終了");
+   popup.getMenu().add(0,7,4,"アップデート確認").setEnabled(!busy&&!ReadingState.active());
+    popup.getMenu().add(0,5,5,"ライセンス・著作権");
+   popup.getMenu().add(0,3,6,"アプリを終了");
    popup.setOnMenuItemClickListener(item->{
     switch(item.getItemId()){
      case 1: settings();return true;
      case 2: confirmDisconnect();return true;
      case 4: kickSettings();return true;
      case 6: transferMenu();return true;
+      case 7: if(startupUpdate!=null)startupUpdate.manual();return true;
      case 5: LicenseNotices.show(this,installed(this),this::openDownload);return true;
      case 3: closed=true;stopService(new Intent(this,SingleService.class));finishAndRemoveTask();return true;
      default:return false;
@@ -108,7 +110,7 @@ public final class SingleActivity extends Activity {
   profileView=label(connection,"");profileView.setTextIsSelectable(true);profileView.setVisibility(android.view.View.GONE);
   url.addTextChangedListener(new android.text.TextWatcher(){
    public void beforeTextChanged(CharSequence x,int start,int count,int after){}
-   public void onTextChanged(CharSequence x,int start,int before,int count){targetEdited=true;cancelLookup(true);if(status!=null)setStatus("");}
+   public void onTextChanged(CharSequence x,int start,int before,int count){targetEdited=true;cancelLookup(true);if(status!=null)setStatus("");if(kickSelected&&kickModeLabel!=null)renderKickReadiness();}
    public void afterTextChanged(android.text.Editable text){}
   });
   url.setOnEditorActionListener((v,action,event)->{
@@ -119,7 +121,7 @@ public final class SingleActivity extends Activity {
   authButton=button(authBox,"ツイキャスと連携",this::connectAuth);
   if(BuildConfig.LOCAL_FIXTURE)button(authBox,"Prepare simulated callback",()->{TwitAuth.prepare(this);setStatus("Fixture callback ready");});
   kickBox=RoseUi.vertical(this);RoseUi.add(connection,kickBox,0,0);
-  kickModeLabel=label(kickBox,"");kickRelaySettingsButton=button(kickBox,"Kick中継設定",this::kickSettings);
+  kickModeLabel=label(kickBox,"");kickRelaySettingsButton=button(kickBox,"Kick中継設定",this::kickSettings);kickRetryButton=button(kickBox,"中継を再確認",this::checkKickRelay);
   kickGuide=RoseUi.vertical(this);RoseUi.add(kickBox,kickGuide,0,0);
   label(kickGuide,"スマホ中継（Cloudflare Quick Tunnel）\n公開URLは再起動ごとにKick側で設定します。");
   button(kickGuide,"設定手順を見る",()->KickPhonePanel.setupHelp(this));
@@ -196,21 +198,84 @@ public final class SingleActivity extends Activity {
   state.putBoolean("reading_details_open",detailsOpen);
   state.putBoolean("pc_pair_complete_pending",pairCompletePending);
  }
- private void refreshAuth(){
-  boolean valid=twitSelected&&TwitAuth.token(this)!=null;
-  // Local readiness is based on decryptable saved credentials. Reachability and actual live state
-  // are checked only by the existing explicit Start / channel preflight, never by UI refresh.
+ private final okhttp3.OkHttpClient kickProbeHttp=KickRelayReadiness.client();
+ private KickRelayReadiness.Probe kickProbe;
+ private KickRelayReadiness.Result kickProbeResult=KickRelayReadiness.result(KickRelayReadiness.State.UNSAVED);
+ private KickRelayConfig kickProbeConfig;
+ private boolean kickPcSaved,kickPhoneSaved,kickSessionWasActive;
+ private final Runnable kickRecheck=this::recheckKickRelay;
+ private void recheckKickRelay(){
+  if(!resumed||closed||!kickSelected||KickPhonePanel.enabled(this))return;
+  if(lookupPending||ReadingStartPermit.pending(android.os.SystemClock.elapsedRealtime())){screen.postDelayed(kickRecheck,1000);return;}
+  checkKickRelay();
+ }
+ private void cancelKickProbe(){
+  screen.removeCallbacks(kickRecheck);
+  if(kickProbe!=null){kickProbe.close();kickProbe=null;}
+  kickProbeConfig=null;
+ }
+ private static boolean sameRelay(KickRelayConfig a,KickRelayConfig b){
+  return a!=null&&b!=null&&a.origin.equals(b.origin)&&a.token.equals(b.token);
+ }
+ private void checkKickRelay(){
+  cancelKickProbe();
+  if(!resumed||closed||!kickSelected||KickPhonePanel.enabled(this))return;
+  KickRelayConfig saved=KickRelayConfig.get(this);kickPcSaved=saved!=null;
+  if(saved==null){kickProbeResult=KickRelayReadiness.result(KickRelayReadiness.State.UNSAVED);renderKickReadiness();return;}
+  kickProbeConfig=saved;kickProbeResult=KickRelayReadiness.result(KickRelayReadiness.State.CHECKING);
+  KickRelayReadiness.Probe p=new KickRelayReadiness.Probe(kickProbeHttp,saved.origin,saved.token);kickProbe=p;
+  renderKickReadiness();
+  p.start(r->runOnUiThread(()->{
+   if(!KickRelayReadiness.currentReply(p,kickProbe,resumed,closed||isFinishing()||isDestroyed(),kickSelected,KickPhonePanel.enabled(this)))return;
+   kickProbe=null;
+   if(!sameRelay(saved,KickRelayConfig.get(this))){refreshAuth();return;}
+   kickProbeResult=r;renderKickReadiness();screen.postDelayed(kickRecheck,30000);
+  }));
+ }
+ private void renderKickReadiness(){
+  if(authStatus==null||kickModeLabel==null)return;
   boolean phoneMode=KickPhonePanel.enabled(this);
-  boolean pcConfigured=kickSelected&&!phoneMode&&KickRelayConfig.get(this)!=null;
-  boolean phoneConfigured=kickSelected&&phoneMode&&KickPhonePanel.configured(this);
-  kickStartConfigured=pcConfigured||phoneConfigured;
-  // The saved-settings gate and the shortcut share one readiness decision.
-  // Reconfiguration remains available from the existing Settings menu.
-  if(kickRelaySettingsButton!=null)kickRelaySettingsButton.setVisibility(kickSelected&&!kickStartConfigured?android.view.View.VISIBLE:android.view.View.GONE);
-  text(authStatus,kickSelected?(phoneMode?(phoneConfigured?"Kick：スマホ単体・連携済み":"Kick：スマホ単体・連携未設定"):pcConfigured?"Kick：PC中継設定済み":"Kick：PC中継未設定"):twitSelected?(valid?"ツイキャス：連携情報あり":"ツイキャス：未連携"):"");
+  String label="";
+  boolean phoneReady=false,pcReady=false;
+  if(kickSelected&&phoneMode){
+   boolean activeKick=ReadingState.active()&&ReadingState.get().target.startsWith("Kick ");
+   phoneReady=activeKick&&KickPhoneSession.relayReady();
+   KickPhoneSession.Phase phase=KickPhoneSession.state().phase;
+   label=phoneReady?"中継接続・購読確認済み":!kickPhoneSaved?"連携情報未設定":!activeKick?"連携情報保存済み・中継未開始":
+    phase==KickPhoneSession.Phase.ERROR||phase==KickPhoneSession.Phase.EXPIRED||phase==KickPhoneSession.Phase.STOPPED?"中継未確認・設定を確認してください":"中継確認中";
+  }else if(kickSelected){
+   KickRelayReadiness.State v=kickProbeResult.forTarget(normalizedTarget());
+   pcReady=kickProbeResult.ready(normalizedTarget());
+   switch(v){
+    case DYNAMIC:label="接続・認証確認済み（配信確認は開始時）";break;
+    case FIXED:label="接続・認証確認済み（固定中継）";break;
+    case CHECKING:label="中継確認中…";break;
+    case AUTH:label="中継トークン認証失敗";break;
+    case MISMATCH:label="PC側の配信者設定と一致しません";break;
+    case NOT_READY:label="中継準備未完了";break;
+    case INVALID:label="中継の応答を確認できません";break;
+    case UNREACHABLE:label="中継に接続できません";break;
+    default:label=kickPcSaved?"設定保存済み・接続未確認":"中継未設定";
+   }
+  }
+  KickRelayReadiness.UiGate gate=new KickRelayReadiness.UiGate(kickSelected,phoneMode,kickPhoneSaved,phoneReady,kickPcSaved,pcReady,kickProbe!=null);
+  kickStartConfigured=kickSelected&&gate.startAllowed;
+  if(kickRelaySettingsButton!=null)kickRelaySettingsButton.setVisibility(gate.settingsVisible?android.view.View.VISIBLE:android.view.View.GONE);
+  if(kickRetryButton!=null)kickRetryButton.setVisibility(gate.retryVisible?android.view.View.VISIBLE:android.view.View.GONE);
+  boolean valid=twitSelected&&TwitAuth.token(this)!=null;
+  text(authStatus,kickSelected?"Kick："+(phoneMode?"スマホ単体・":"PC中継・")+label:twitSelected?(valid?"ツイキャス：連携情報あり":"ツイキャス：未連携"):"");
   authButton.setVisibility(twitSelected&&!valid?android.view.View.VISIBLE:android.view.View.GONE);
-  if(kickBox!=null)kickBox.setVisibility(kickSelected?android.view.View.VISIBLE:android.view.View.GONE);if(kickModeLabel!=null)text(kickModeLabel,phoneMode?(phoneConfigured?"スマホ単体中継：連携済み":"スマホ単体中継：連携未設定"):(pcConfigured?"PC中継：中継設定済み":"PC中継：中継未設定"));refreshKickPanels();
+  if(kickBox!=null)kickBox.setVisibility(kickSelected?android.view.View.VISIBLE:android.view.View.GONE);
+  text(kickModeLabel,kickSelected?(phoneMode?"スマホ単体中継：":"PC中継：")+label:"");
   if(start!=null)refreshReadingButton();
+ }
+ private void refreshAuth(){
+  cancelKickProbe();
+  kickPcSaved=kickSelected&&!KickPhonePanel.enabled(this)&&KickRelayConfig.get(this)!=null;
+  kickPhoneSaved=kickSelected&&KickPhonePanel.enabled(this)&&KickPhonePanel.configured(this);
+  kickProbeResult=KickRelayReadiness.result(KickRelayReadiness.State.UNSAVED);
+  if(resumed&&!closed&&kickPcSaved)checkKickRelay();else renderKickReadiness();
+  refreshKickPanels();
  }
  private void kickSettings(){
   if(ReadingState.active()){setStatus("読み上げを停止してから中継設定を変更してください。");return;}
@@ -234,7 +299,7 @@ public final class SingleActivity extends Activity {
   address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
   address.setText(KickRelayConfig.address(this));RoseUi.field(address);RoseUi.add(form,address,8,4);
   KickRelayConfig previous=KickRelayConfig.get(this);
-  TextView savedState=RoseUi.text(this,previous!=null?"中継設定済み（保存済み）":"中継未設定",15,true);
+  TextView savedState=RoseUi.text(this,previous!=null?"中継情報保存済み（接続状況はメイン画面で確認）":"中継未設定",15,true);
   if(previous!=null)savedState.setTextColor(RoseUi.FOCUS);
   form.addView(savedState,0);
   EditText token=new EditText(this);token.setSingleLine();token.setHint(previous!=null?"●●●●●●●●（中継トークン登録済み）":"中継トークン");
@@ -317,6 +382,11 @@ public final class SingleActivity extends Activity {
    if(!apiCounts.isEmpty())content+="\n"+apiCounts;
    if(detailsOpen&&!content.contentEquals(reading.getText()))reading.setText(content);
    boolean active=ReadingState.active();
+   boolean activeKick=active&&s.target.startsWith("Kick ");
+   // Recheck after any Kick session ends, including a rejected start; never retry Start itself.
+   boolean endedKick=kickSessionWasActive&&!activeKick;
+   kickSessionWasActive=activeKick;
+   if(endedKick&&kickSelected&&!KickPhonePanel.enabled(SingleActivity.this))recheckKickRelay();
    boolean match=!targetEdited&&matchesTarget(s.target);
    boolean preflight=!active&&(lookupPending||profileResult!=null);
    ProgramInfo info=(active||match&&!preflight)?ReadingState.info():null;
@@ -339,7 +409,7 @@ public final class SingleActivity extends Activity {
    text(pendingReading,active?"待機 "+ReadingState.pending()+"件":"");
    currentCard.setVisibility(active?android.view.View.VISIBLE:android.view.View.GONE);
    reset.setVisibility(active?android.view.View.VISIBLE:android.view.View.GONE);
-   refreshReadingButton();refreshKickPanels();refreshOutputNote();
+   if(kickSelected&&KickPhonePanel.enabled(SingleActivity.this))renderKickReadiness();else refreshReadingButton();refreshKickPanels();refreshOutputNote();
    screen.postDelayed(this,180);
   }
  };
@@ -353,13 +423,13 @@ public final class SingleActivity extends Activity {
  private void showPairComplete(){
   if(!pairCompletePending||!resumed||closed||isFinishing()||isDestroyed()||pairCompleteDialog!=null)return;
   if(KickPhonePanel.enabled(this)||KickRelayConfig.get(this)==null){pairCompletePending=false;return;}
-  pairCompleteDialog=new android.app.AlertDialog.Builder(this).setTitle("中継設定が完了しました")
-   .setMessage("PC中継への接続・認証を確認しました。\n中継設定を保存しました。\n\nKickの配信・コメント受信はまだ確認していません。読み上げは開始していません。")
+  pairCompleteDialog=new android.app.AlertDialog.Builder(this).setTitle("中継情報を保存しました")
+   .setMessage("QR設定時のPC中継への接続・認証を確認し、中継情報を保存しました。\n現在の状態はメイン画面で確認します。\n\nKickの配信・コメント受信はまだ確認していません。読み上げは開始していません。")
    .setPositiveButton("閉じる",(d,w)->pairCompletePending=false).setCancelable(false).create();
   pairCompleteDialog.setOnDismissListener(d->pairCompleteDialog=null);pairCompleteDialog.show();
  }
- @Override protected void onPause(){if(startupUpdate!=null)startupUpdate.pause();screen.removeCallbacks(persistOutputVolume);persistOutputVolume.run();resumed=false;cancelLookup(false);if(isFinishing())cancelPreview();screen.removeCallbacks(refresh);saveDraft();super.onPause();}
- @Override protected void onDestroy(){closed=true;if(startupUpdate!=null)startupUpdate.destroy();if(pairCompleteDialog!=null)pairCompleteDialog.dismiss();cancelPreview();previewExecutor.shutdownNow();cancelLookup(true);screen.removeCallbacks(refresh);if(isFinishing()){ReadingStartPermit.revoke();stopService(new Intent(this,SingleService.class));}super.onDestroy();}
+ @Override protected void onPause(){if(startupUpdate!=null)startupUpdate.pause();screen.removeCallbacks(persistOutputVolume);persistOutputVolume.run();resumed=false;kickSessionWasActive=false;cancelKickProbe();cancelLookup(false);if(isFinishing())cancelPreview();screen.removeCallbacks(refresh);saveDraft();super.onPause();}
+ @Override protected void onDestroy(){closed=true;if(startupUpdate!=null)startupUpdate.destroy();if(pairCompleteDialog!=null)pairCompleteDialog.dismiss();cancelPreview();previewExecutor.shutdownNow();cancelKickProbe();cancelLookup(true);screen.removeCallbacks(refresh);if(isFinishing()){ReadingStartPermit.revoke();stopService(new Intent(this,SingleService.class));}super.onDestroy();}
  private void openDownload(){
   Intent open=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(OFFICIAL_BETA_PAGE))
    .addCategory(Intent.CATEGORY_BROWSABLE);
@@ -430,7 +500,7 @@ public final class SingleActivity extends Activity {
   start.setEnabled(active||!busy&&!lookupPending&&now>=startPendingUntil&&now>=stopPendingUntil&&installed(this)!=null&&(!kickSelected||kickStartConfigured));
   if(checkProfile!=null)checkProfile.setEnabled(!active&&!busy&&!lookupPending&&now>=startPendingUntil);
  }
- private boolean kickSavedConfigReady(){return KickPhonePanel.enabled(this)?KickPhonePanel.configured(this):KickRelayConfig.get(this)!=null;}
+ private boolean kickSavedConfigReady(){return KickPhonePanel.enabled(this)?KickPhonePanel.configured(this):kickProbeResult.ready(normalizedTarget())&&sameRelay(kickProbeConfig,KickRelayConfig.get(this));}
  private ChannelLookup.Site selectedSite(){return kickSelected?ChannelLookup.Site.KICK:twitSelected?ChannelLookup.Site.TWIT:ChannelLookup.Site.NICO;}
  private ChannelLookup.Site siteForTarget(String value){
   return value.startsWith("Kick ")?ChannelLookup.Site.KICK:value.startsWith("ツイキャス ")?ChannelLookup.Site.TWIT:ChannelLookup.Site.NICO;
@@ -502,6 +572,7 @@ public final class SingleActivity extends Activity {
    if(closed||isFinishing()||isDestroyed()||!resumed||serial!=lookupSerial||site!=selectedSite()||!target.equals(normalizedTarget()))return;
    lookupPending=false;lookup=null;profileResult=result;lastLookupAt=android.os.SystemClock.elapsedRealtime();text(profileView,result.display());refreshReadingButton();
    if(startRequested&&result.canStart()&&!busy&&!ReadingState.active())startChannel(site,target,result.program);
+   else if(site==ChannelLookup.Site.KICK&&!phoneChosen&&(result.state==ChannelLookup.State.ERROR||result.state==ChannelLookup.State.NOT_FOUND))checkKickRelay();
   }));
   lookup.start();
  }
@@ -683,6 +754,9 @@ public final class SingleActivity extends Activity {
   label(box,"1行の文字数上限（0＝制限なし）");
   EditText limit=new EditText(this);limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
   limit.setSingleLine(true);limit.setText(Integer.toString(opts.limit));RoseUi.field(limit);RoseUi.add(box,limit,2,4);
+  box=section(page,"バックグラウンド",null);
+  CheckBox awake=check(box,"読み上げ中は通信の継続を優先する",SpeechSettings.prefs(this).getBoolean(SpeechSettings.BACKGROUND_AWAKE_KEY,true));
+  label(box,"有効にすると、配信確認済みの読み上げ中はCPUを休止させにくくします。電池の消費が増えることがあります。端末の省電力制限により通信が遅れる場合があります。停止すると解除されます。");
   box=section(page,"自動加速","読み上げ待ちの文字数に応じて、次のコメントから加速します。待ちが減ると基本速度に戻ります。");
   CheckBox auto=check(box,"コメントが溜まったら自動加速",opts.autoSpeed);
   LinearLayout adjust=columns(box,3);
@@ -763,6 +837,9 @@ public final class SingleActivity extends Activity {
   label(box,"辞書編集はこの画面のみ。コメントからファイル再生・外部コマンドは実行しません。");
   box=section(page,"音声ファイル",installed(this)==null?"棒読みちゃんのZIPは未取り込みです。":"棒読みちゃんのZIPは取り込み済みです。");
   archiveButtons(box);
+  box=section(page,"Kick設定",null);
+  CheckBox kickGift=check(box,"ギフトを読み上げる",opts.kickGift);
+  CheckBox kickPoints=check(box,"チャンネルポイントを読み上げる",opts.kickPoints);
   android.app.AlertDialog window=new android.app.AlertDialog.Builder(this).setTitle("棒読みちゃん設定")
    .setView(scroll).setNegativeButton("キャンセル",null).setPositiveButton("保存",null).create();
   window.setOnShowListener(d->window.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -792,7 +869,7 @@ public final class SingleActivity extends Activity {
            |(pitch.isChecked()?SpeechRules.PITCH:0)|(volume.isChecked()?SpeechRules.VOLUME:0);
    int voiceMask=0;for(int i=0;i<voices.length;i++)if(voices[i])voiceMask|=1<<i;
    SharedPreferences.Editor editor=SpeechSettings.prefs(this).edit().putInt("allowedVoices",voiceMask).putBoolean("viewer",viewer.isChecked()).putBoolean("operator",operator.isChecked())
-    .putBoolean("tags",tags.isChecked()).putBoolean("dictionary",dict.isChecked()).putBoolean("contextualReading",contextual.isChecked()).putInt("defaultVoice",defaultVoice.getSelectedItemPosition()-1)
+    .putBoolean(SpeechSettings.BACKGROUND_AWAKE_KEY,awake.isChecked()).putBoolean(SpeechSettings.KICK_GIFT_KEY,kickGift.isChecked()).putBoolean(SpeechSettings.KICK_POINTS_KEY,kickPoints.isChecked()).putBoolean("tags",tags.isChecked()).putBoolean("dictionary",dict.isChecked()).putBoolean("contextualReading",contextual.isChecked()).putInt("defaultVoice",defaultVoice.getSelectedItemPosition()-1)
     .putInt("limit",length).putInt("mask",mask).putBoolean("reverbTag",reverb.isChecked()).putString("custom",rules)
     .putBoolean("autoSpeed",auto.isChecked()).putInt("autoStart",speedValues[0])
     .putInt("autoRate",speedValues[1]).putInt("autoMax",speedValues[2]);
@@ -802,7 +879,7 @@ public final class SingleActivity extends Activity {
   }));
   window.setOnDismissListener(d->{cancelPreview();previewButton=null;previewResult=null;});window.show();
  }
- private static final String TRANSFER_SCOPE="声質・速度・音程・音量・タグと上下限・エコー・自動加速・文字数上限・読むコメントの種類だけを移行します。\n\nカスタム辞書・読み変換設定、配信ID、ツイキャス/Kickの連携情報、取り込んだ棒読みちゃんZIPと8声の原本は含みません。新しいアプリで連携を設定し、作者の公式ZIPを改めて取り込んでください。";
+ private static final String TRANSFER_SCOPE="声質・速度・音程・音量・タグと上下限・エコー・自動加速・文字数上限・読むコメントの種類だけを移行します。\n\nカスタム辞書・読み変換設定・Kickの通知読み上げ設定・バックグラウンド設定、配信ID、ツイキャス/Kickの連携情報、取り込んだ棒読みちゃんZIPと8声の原本は含みません。新しいアプリで連携を設定し、作者の公式ZIPを改めて取り込んでください。";
  private void transferMenu(){
   if(busy||ReadingState.active()){setStatus("読み上げを停止してから設定を移行してください。");return;}
   android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("読み上げ設定の移行")

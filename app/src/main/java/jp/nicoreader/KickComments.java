@@ -18,14 +18,14 @@ final class KickComments implements AutoCloseable {
   String v=u.pathSegments().get(0);return validChannel(v)?v.toLowerCase(Locale.ROOT):null;
  }
  private final android.content.Context context;private final String channel;private final KickRelayConfig config;private final KickStreamGuard guard;
- private final Consumer<String> viewer,operator,status;private final Consumer<ProgramInfo> program;
+ private final Consumer<String> viewer,operator,gift,points,status;private final Consumer<ProgramInfo> program;
  private final OkHttpClient http=new OkHttpClient.Builder().connectTimeout(7,TimeUnit.SECONDS).callTimeout(15,TimeUnit.SECONDS)
   .followRedirects(false).followSslRedirects(false).build();
  private final Thread thread;private volatile boolean stopped;private volatile Call active;
  private final LinkedHashSet<String> seen=new LinkedHashSet<>();
- private String cursor=null,lastState="";private volatile String dynamicSession;private boolean dynamicStarted;private final String expectedLiveId;
- KickComments(android.content.Context context,String channel,KickRelayConfig config,String expectedLiveId,Consumer<String> viewer,Consumer<String> status,Consumer<String> operator,Consumer<ProgramInfo> program){
-  this.context=context.getApplicationContext();this.channel=channel;this.config=config;this.expectedLiveId=expectedLiveId;this.guard=new KickStreamGuard(expectedLiveId);this.viewer=viewer;this.operator=operator;this.status=status;this.program=program;
+ private String cursor=null,lastState="";private volatile String dynamicSession;private boolean dynamicStarted,giftReady,pointsReady;private final String expectedLiveId;
+ KickComments(android.content.Context context,String channel,KickRelayConfig config,String expectedLiveId,Consumer<String> viewer,Consumer<String> status,Consumer<String> operator,Consumer<String> gift,Consumer<String> points,Consumer<ProgramInfo> program){
+  this.context=context.getApplicationContext();this.channel=channel;this.config=config;this.expectedLiveId=expectedLiveId;this.guard=new KickStreamGuard(expectedLiveId);this.viewer=viewer;this.operator=operator;this.gift=gift;this.points=points;this.status=status;this.program=program;
   thread=new Thread(this::run,"kick-relay-comments");
  }
  void start(){thread.start();}
@@ -45,8 +45,18 @@ final class KickComments implements AutoCloseable {
  private JSONObject request(HttpUrl url,JSONObject post,int postTimeout)throws IOException,JSONException{
   if(stopped)throw new IOException("stopped");
   Request.Builder b=new Request.Builder().url(url).header("Authorization","Bearer "+config.token).header("Accept","application/json");
-  if(post!=null)b.post(RequestBody.create(post.toString(),MediaType.get("application/json")));else b.get();
-  Call c=(post==null?http:http.newBuilder().callTimeout(postTimeout,TimeUnit.SECONDS).build()).newCall(b.build());active=c;
+  if(post!=null){
+   // A Start nonce may already have been accepted even if its response was lost.
+   // Do not let OkHttp replay this body on a transport error or Retry-After.
+   RequestBody delegate=RequestBody.create(post.toString(),MediaType.get("application/json"));
+   b.post(new RequestBody(){
+    @Override public MediaType contentType(){return delegate.contentType();}
+    @Override public long contentLength()throws IOException{return delegate.contentLength();}
+    @Override public boolean isOneShot(){return true;}
+    @Override public void writeTo(okio.BufferedSink sink)throws IOException{delegate.writeTo(sink);}
+   });
+  }else b.get();
+  Call c=(post==null?http:http.newBuilder().retryOnConnectionFailure(false).callTimeout(postTimeout,TimeUnit.SECONDS).readTimeout(postTimeout,TimeUnit.SECONDS).build()).newCall(b.build());active=c;
   if(stopped){c.cancel();throw new IOException("stopped");}
   try(Response response=c.execute()){
    if(!response.isSuccessful())throw new HttpError(response.code());
@@ -120,12 +130,12 @@ final class KickComments implements AutoCloseable {
         catch(HttpError e){report(e.code==401||e.code==403?"Kick: authorization required":"Kick: previous session cleanup failed");return;}
         catch(Exception e){report("Kick: previous session cleanup failed");return;}
         try{if(!ownNewSession())return;}
-        catch(IOException e){report("Kick: dynamic start failed");return;}
+        catch(IOException e){report("Kick: dynamic start storage failed");return;}
         if(stopped)return;
-        JSONObject ack=request(endpoint("start").build(),new JSONObject().put("session",dynamicSession).put("channel",channel).put("live_uuid",expectedLiveId));
+        JSONObject ack=request(endpoint("start").build(),new JSONObject().put("session",dynamicSession).put("channel",channel).put("live_uuid",expectedLiveId).put("gift_notifications",SpeechSettings.prefs(context).getBoolean(SpeechSettings.KICK_GIFT_KEY,true)).put("point_notifications",SpeechSettings.prefs(context).getBoolean(SpeechSettings.KICK_POINTS_KEY,true)));
         if(!dynamicSession.equals(ack.optString("session"))||!channel.equalsIgnoreCase(ack.optString("channel"))||ack.optInt("protocol")!=2||
-           guard.check(lifecycle(ack))!=KickStreamGuard.Decision.READ){report("Kick: dynamic start failed");return;}
-        dynamicStarted=true;
+           guard.check(lifecycle(ack))!=KickStreamGuard.Decision.READ){report("Kick: dynamic start invalid ack");return;}
+        dynamicStarted=true;giftReady=ack.optBoolean("gift_notifications",false);pointsReady=ack.optBoolean("point_notifications",false);
        }
       }
       verified=true;String id=life.state==KickStreamGuard.State.LIVE?life.id:info.optString("broadcaster_user_id","");
@@ -149,7 +159,7 @@ final class KickComments implements AutoCloseable {
      if(next.isEmpty()||next.length()>256||!next.matches("[A-Za-z0-9._~:-]+"))throw new ProtocolException("invalid cursor");
      JSONArray rows=payload.getJSONArray("comments");if(rows.length()>500)throw new ProtocolException("too many relay comments");
      boolean reset=payload.optBoolean("reset",false);
-     report(guard.legacy()?"Kick: legacy relay reading":reset&&!first?"Kick: cursor reset":"Kick: receiving comments");
+     report(guard.legacy()?"Kick: legacy relay reading":reset&&!first?"Kick: cursor reset":(!giftReady&&SpeechSettings.notificationEnabled(context,"gift")||!pointsReady&&SpeechSettings.notificationEnabled(context,"points"))?"Kick: receiving comments without notifications":"Kick: receiving comments");
      if(!first&&!reset){
       for(int i=0;i<rows.length()&&!stopped;i++){
        JSONObject row=rows.optJSONObject(i);if(row==null||!guard.rowMatches(row.optString("livestream_id","")))continue;
@@ -158,7 +168,11 @@ final class KickComments implements AutoCloseable {
        text=KickEmotes.strip(text);
        if(text.isBlank()||!seen.add(id))continue;
        while(seen.size()>2048)seen.remove(seen.iterator().next());
-       if(row.optString("kind").equals("operator")||row.optString("kind").equals("broadcaster"))operator.accept(text);else viewer.accept(text);
+       if(row.optString("kind").equals("gift")){
+        if(dynamicStarted&&giftReady&&SpeechSettings.notificationEnabled(context,"gift"))gift.accept(text);
+       }else if(row.optString("kind").equals("points")){
+        if(dynamicStarted&&pointsReady&&SpeechSettings.notificationEnabled(context,"points"))points.accept(text);
+       }else if(row.optString("kind").equals("operator")||row.optString("kind").equals("broadcaster"))operator.accept(text);else viewer.accept(text);
       }
      }
      cursor=next;wait=1000;
@@ -171,9 +185,9 @@ final class KickComments implements AutoCloseable {
      else if(dynamicSession!=null)report(freshlyEnded()?"Kick: stream ended or changed":"Kick: dynamic start conflict");
      else report("Kick: channel mismatch");
      return;
-    }if(dynamicSession!=null&&!dynamicStarted){report("Kick: dynamic start failed");return;}
+    }if(dynamicSession!=null&&!dynamicStarted){report("Kick: dynamic start http "+e.code);return;}
     wait=e.code==429?10000:4000;verified=false;if(!guard.legacy()){cursor=null;report("Kick: live status unknown");}else report("Kick: relay unavailable");
-   }catch(IOException|JSONException|RuntimeException e){if(dynamicSession!=null&&!dynamicStarted){report("Kick: dynamic start failed");return;}wait=4000;verified=false;if(!guard.legacy()){cursor=null;report("Kick: live status unknown");}else report("Kick: relay unavailable");}
+   }catch(IOException|JSONException|RuntimeException e){if(dynamicSession!=null&&!dynamicStarted){report(e instanceof java.io.InterruptedIOException?"Kick: dynamic start timeout":e instanceof IOException?"Kick: dynamic start transport":"Kick: dynamic start invalid ack");return;}wait=4000;verified=false;if(!guard.legacy()){cursor=null;report("Kick: live status unknown");}else report("Kick: relay unavailable");}
    try{Thread.sleep(wait);}catch(InterruptedException e){return;}
   }
  }

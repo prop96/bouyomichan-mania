@@ -22,7 +22,7 @@ import java.util.function.LongSupplier;
 final class KickPhoneWebhook implements AutoCloseable {
  static final int BODY_MAX=24*1024, HEADER_MAX=8192, SEEN_MAX=60000;
  static final long TTL=600_000, FUTURE=60_000;
- static final String PATH="/webhook/kick", EVENT="chat.message.sent";
+ static final String PATH="/webhook/kick", EVENT="chat.message.sent", GIFT_EVENT="kicks.gifted",POINTS_EVENT="channel.reward.redemption.updated";
  static final byte[] OK="{\"ok\":true}".getBytes(StandardCharsets.US_ASCII);
  static final byte[] REJECT="{\"error\":\"request_rejected\"}".getBytes(StandardCharsets.US_ASCII);
  static final String PROBE_HEADER="X-Bouyomi-Probe";
@@ -34,10 +34,12 @@ final class KickPhoneWebhook implements AutoCloseable {
  private long lastPostAge=-1,maxPostAge=-1;
  private long observedSigned=0,lastProviderMs=-1,maxProviderMs=-1,lastTransportMs=-1,maxTransportMs=-1,lastStaleAgeMs=-1,maxStaleAgeMs=-1;
  private volatile Set<String> subscriptions;
+ private volatile Set<String> giftSubscriptions=Collections.emptySet(),pointSubscriptions=Collections.emptySet();
  private volatile PublicKey key;
  private final LongSupplier clock;
  private final BiConsumer<String,String> sink;
  private final LinkedHashMap<String,Long> seen=new LinkedHashMap<>();
+ private final Set<String> pointRedemptions=new java.util.HashSet<>();
  private final Set<Socket> connections=ConcurrentHashMap.newKeySet();
  private final ExecutorService workers=new ThreadPoolExecutor(4,4,0L,TimeUnit.MILLISECONDS,
   new ArrayBlockingQueue<Runnable>(8),r->{Thread t=new Thread(r,"kick-phone-http");t.setDaemon(true);return t;});
@@ -54,7 +56,9 @@ final class KickPhoneWebhook implements AutoCloseable {
   acceptor=new Thread(this::accept,"kick-phone-accept");acceptor.setDaemon(true);
  }
  void rotateKey(PublicKey next){if(!stopped&&next!=null&&"RSA".equals(next.getAlgorithm()))key=next;}
- synchronized void activate(Set<String> ids){if(stopped||ids.isEmpty()||!subscriptions.isEmpty()||!ids.stream().allMatch(KickPhoneWebhook::goodId))throw new IllegalStateException("activation denied");activatedAt=clock.getAsLong();subscriptions=Set.copyOf(ids);}
+ synchronized void activate(Set<String> ids){activate(ids,Collections.emptySet());}
+ synchronized void activate(Set<String> ids,Set<String> gifts){activate(ids,gifts,Set.of());}
+ synchronized void activate(Set<String> ids,Set<String> gifts,Set<String> points){if(stopped||ids.isEmpty()||!subscriptions.isEmpty()||!ids.stream().allMatch(KickPhoneWebhook::goodId)||!gifts.stream().allMatch(KickPhoneWebhook::goodId)||!points.stream().allMatch(KickPhoneWebhook::goodId)||!Collections.disjoint(ids,gifts)||!Collections.disjoint(ids,points)||!Collections.disjoint(gifts,points))throw new IllegalStateException("activation denied");activatedAt=clock.getAsLong();pointSubscriptions=Set.copyOf(points);giftSubscriptions=Set.copyOf(gifts);subscriptions=Set.copyOf(ids); }
  String probeTag(){return routeProbeTag;}
  int port(){return listener.getLocalPort();}
  void start(){acceptor.start();}
@@ -164,8 +168,9 @@ final class KickPhoneWebhook implements AutoCloseable {
     require(!stopped,503);require(bytes.length<=BODY_MAX,413);
     String id=h.get("kick-event-message-id"),sub=h.get("kick-event-subscription-id"),sig=h.get("kick-event-signature"),ts=h.get("kick-event-message-timestamp");
     if(!goodId(id)){synchronized(this){headerInvalid++;}return 401;}
-    if(sub==null||!subscriptions.contains(sub)){synchronized(this){subMismatch++;}return 401;}
-    if(!EVENT.equals(h.get("kick-event-type"))||!"1".equals(h.get("kick-event-version"))){synchronized(this){eventMismatch++;}return 401;}
+    String type=h.get("kick-event-type"); boolean gift=GIFT_EVENT.equals(type),points=POINTS_EVENT.equals(type);
+    if(!(gift||points||EVENT.equals(type))||!"1".equals(h.get("kick-event-version"))){synchronized(this){eventMismatch++;}return 401;}
+    if(sub==null||!(gift?giftSubscriptions:points?pointSubscriptions:subscriptions).contains(sub)){synchronized(this){subMismatch++;}return 401;}
     try{require(ts!=null&&ts.matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{1,9})?(?:Z|[+-]\\d\\d:\\d\\d)"),401);}catch(Rejected invalid){synchronized(this){sigTimestampInvalid++;}return 401;}
     long t;
     try{t=OffsetDateTime.parse(ts).toInstant().toEpochMilli();}catch(DateTimeException e){synchronized(this){sigTimestampInvalid++;}return 401;}
@@ -185,9 +190,9 @@ final class KickPhoneWebhook implements AutoCloseable {
       String actualSlug;
       try{actualSlug=stringField(origin,"channel_slug");}catch(Rejected e){synchronized(this){wrongSlug++;}return 400;}
       if(!expectedSlug.equalsIgnoreCase(actualSlug)){synchronized(this){wrongSlug++;}return 400;}
-      long created;
-      if(!event.has("created_at")||event.get("created_at").isJsonNull()){synchronized(this){createdMissing++;badPostTime++;}return 400;}
-      try{created=OffsetDateTime.parse(stringField(event,"created_at")).toInstant().toEpochMilli();}
+      long created;String timeField=points?"redeemed_at":"created_at";
+      if(!event.has(timeField)||event.get(timeField).isJsonNull()){synchronized(this){createdMissing++;badPostTime++;}return 400;}
+      try{created=OffsetDateTime.parse(stringField(event,timeField)).toInstant().toEpochMilli();}
       catch(Rejected|DateTimeException|ArithmeticException e){synchronized(this){createdParse++;badPostTime++;}return 400;}
       if(created<0){synchronized(this){createdParse++;badPostTime++;}return 400;}
       if(created>t+FUTURE||created>now+FUTURE){synchronized(this){createdFuture++;badPostTime++;}return 400;}
@@ -203,22 +208,42 @@ final class KickPhoneWebhook implements AutoCloseable {
       if(created<earliestPost||created<t-TTL||created<activatedAt-1000||created<now-TTL){synchronized(this){oldPost++;lastStaleAgeMs=Math.max(0,now-created);maxStaleAgeMs=Math.max(maxStaleAgeMs,lastStaleAgeMs);}return 200;}
       postAge=Math.max(0,now-created);
     }
-    String msgId=stringField(event,"message_id"),text=stringField(event,"content");
-    require(goodId(msgId)&&!text.isBlank()&&text.length()<=4000,400);
-    JsonObject sender=objectField(event,"sender");
-    boolean owner=numericId(sender)==broadcaster;
-    String clean=KickEmotes.strip(text);
+    String msgId=gift?id:stringField(event,points?"id":"message_id");
+    require(goodId(msgId),400);
+    JsonObject sender=objectField(event,points?"redeemer":"sender");
+    String clean;
+    boolean owner=false,rejectedPoint=false;
+    if(gift){
+     JsonObject item=objectField(event,"gift");
+     String user=stringField(sender,"username"),name=stringField(item,"name");
+     require(goodId(user)&&!name.isBlank()&&name.length()<=128&&!name.matches("(?s).*[\\p{Cc}\\p{Cf}].*"),400);
+     numericId(sender);clean=user+"さんがギフト"+name.strip()+"を贈りました";
+    }else if(points){
+     String state=stringField(event,"status");require(Set.of("pending","accepted","rejected").contains(state),400);rejectedPoint=state.equals("rejected");
+     JsonObject reward=objectField(event,"reward");String user=stringField(sender,"username"),name=stringField(reward,"title");
+     require(goodId(user)&&!name.isBlank()&&name.length()<=128&&!name.matches("(?s).*[\\p{Cc}\\p{Cf}].*"),400);
+     JsonElement cost=reward.get("cost");require(cost!=null&&cost.isJsonPrimitive()&&cost.getAsJsonPrimitive().isNumber()&&cost.getAsString().matches("[1-9][0-9]{0,9}"),400);
+     numericId(sender);clean=user+"さんがチャンネルポイント"+cost.getAsString()+"で"+name.strip()+"を贈りました";
+    }else{
+     String text=stringField(event,"content");require(goodId(msgId)&&!text.isBlank()&&text.length()<=4000,400);
+     owner=numericId(sender)==broadcaster;clean=KickEmotes.strip(text);
+    }
     synchronized(this){
      require(!stopped,503);
      // TTL insertion order is based on local receipt (not attacker timestamp).
      Iterator<Map.Entry<String,Long>> it=seen.entrySet().iterator();
      while(it.hasNext()){if(it.next().getValue()<=now)it.remove();else break;}
-     String a="event:"+id,b="chat:"+msgId;
+     String a="event:"+id,b=(gift?"gift:":points?"points:":"chat:")+msgId;
+     if(points&&pointRedemptions.contains(msgId)){duplicates++;return 200;}
+     if(points)require(pointRedemptions.size()<8192,503);
      if(seen.containsKey(a)||seen.containsKey(b)){duplicates++;return 200;}
      require(seen.size()<=SEEN_MAX-2,503); // fail closed rather than evict a still-replayable ID
      seen.put(a,now+TTL+FUTURE);seen.put(b,now+TTL+FUTURE);
+     // One redemption for the whole session, even if approval arrives later. A valid
+     // rejection is terminal and silent. Do not evict to permit a later replay.
+     if(points){pointRedemptions.add(msgId);if(rejectedPoint)return 200;}
      if(clean.isBlank()){emoteOnly++;return 200;}
-     sink.accept(owner?"operator":"viewer",clean);
+     sink.accept(gift?"gift":points?"points":owner?"operator":"viewer",clean);
      if(postAge>=0){lastPostAge=postAge;maxPostAge=Math.max(maxPostAge,postAge);}
      accepted++;return 200;
     }
@@ -230,7 +255,7 @@ final class KickPhoneWebhook implements AutoCloseable {
   return "受理 "+accepted+"件 / 過去投稿除外 "+oldPost+"件\nKick側配送待ち（直近）："+delay;
  }
  @Override public void close(){
-  synchronized(this){stopped=true;seen.clear();}
+  synchronized(this){stopped=true;seen.clear();pointRedemptions.clear();}
   try{listener.close();}catch(IOException ignored){}
   for(Socket s:connections)try{s.close();}catch(IOException ignored){}
   workers.shutdownNow();

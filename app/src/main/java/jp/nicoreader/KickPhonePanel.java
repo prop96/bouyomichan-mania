@@ -221,8 +221,9 @@ final class KickPhonePanel {
     primary("webhook を保存したらここを押す",()->action("WEBHOOK",s.id));break;
    case CONFIRM:
     primary("購読登録を確認",()->confirm("コメント購読の登録",
-     ReadingState.get().target+" のコメント受信用イベント（chat.message.sent v1）のみを登録します。Kick開発者設定で今回のWebhook URLを保存し、有効になっていることを確認してください。登録してよいですか？",
-     "登録する",()->action("SUBSCRIBE",s.id)));break;
+     ReadingState.get().target+" のコメント受信用イベント（chat.message.sent v1）"+(KickPhoneSession.wantsGift()?"とギフト受信用イベント（kicks.gifted v1）":"")+(KickPhoneSession.wantsPoints()?"とチャンネルポイント受信用イベント（channel.reward.redemption.updated v1）":"")+"を登録します。Kick開発者設定で今回のWebhook URLを保存し、有効になっていることを確認してください。登録してよいですか？",
+     "登録する",()->action("SUBSCRIBE",s.id)));
+    if(KickPhoneSession.wantsGift()||KickPhoneSession.wantsPoints())button("通常コメントのみ登録・開始",()->confirm("通常コメントのみ登録", "ギフト・チャンネルポイント購読は登録せず、コメントのみ読み上げます。", "登録する",()->action("SUBSCRIBE_CHAT_ONLY",s.id)));break;
    case READY:
     button("購読状態を再確認",()->action("CHECK_SUBSCRIPTION",s.id));break;
    default:

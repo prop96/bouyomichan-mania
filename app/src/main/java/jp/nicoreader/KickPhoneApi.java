@@ -15,7 +15,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** Phone-only OAuth/subscribe protocol prototype. Not connected to live account. */
 final class KickPhoneApi implements AutoCloseable {
  static final String API="https://api.kick.com/public/v1", OAUTH="https://id.kick.com/oauth/token";
- static final String EVENT="chat.message.sent";
+ static final String EVENT="chat.message.sent", GIFT_EVENT="kicks.gifted",POINTS_EVENT="channel.reward.redemption.updated";
  static final int RESPONSE_MAX=512*1024;
  static final class Result{
   final int status;final byte[] body;final long retryAfterMs;Result(int s,byte[] b){this(s,b,0);}Result(int s,byte[] b,long retry){status=s;body=b;retryAfterMs=retry;}
@@ -150,8 +150,9 @@ final class KickPhoneApi implements AutoCloseable {
    return new LiveInfo(id.toLowerCase(Locale.ROOT),title,started,true);
   }catch(RuntimeException e){throw new IOException("Invalid active stream response");}
  }
- Set<String> subscriptions(long id)throws IOException {
-  if(id<=0)throw new IllegalArgumentException();
+ Set<String> subscriptions(long id)throws IOException {return subscriptions(id,EVENT);}
+ Set<String> subscriptions(long id,String event)throws IOException {
+  if(id<=0||!(EVENT.equals(event)||GIFT_EVENT.equals(event)||POINTS_EVENT.equals(event)))throw new IllegalArgumentException();
   JsonObject r;
   try{r=request("GET","/events/subscriptions?broadcaster_user_id="+id,null);}
   catch(Failure e){if(e.status!=400)throw e;r=request("GET","/events/subscriptions",null);}
@@ -160,7 +161,7 @@ final class KickPhoneApi implements AutoCloseable {
    for(JsonElement e:r.getAsJsonArray("data")){
     if(!e.isJsonObject())continue;JsonObject o=e.getAsJsonObject();
     if(!o.has("event")||!o.has("version")||!o.has("method")||!o.has("broadcaster_user_id")||!o.has("id"))continue;
-    if(EVENT.equals(str(o,"event"))&&positiveId(o,"version")==1&&positiveId(o,"broadcaster_user_id")==id&&"webhook".equals(str(o,"method"))){
+    if(event.equals(str(o,"event"))&&positiveId(o,"version")==1&&positiveId(o,"broadcaster_user_id")==id&&"webhook".equals(str(o,"method"))){
      String v=str(o,"id");if(goodId(v))found.add(v);
     }
    }
@@ -168,15 +169,16 @@ final class KickPhoneApi implements AutoCloseable {
   }catch(RuntimeException e){throw new IOException("Invalid subscription response");}
  }
  /** Only explicit confirm action after user has set their webhook URL. No silent mutation. */
- Set<String> subscribeConfirmed(long id,boolean explicitApproval)throws IOException{
+ Set<String> subscribeConfirmed(long id,boolean explicitApproval)throws IOException{return subscribeConfirmed(id,EVENT,explicitApproval);}
+ Set<String> subscribeConfirmed(long id,String event,boolean explicitApproval)throws IOException{
   if(!explicitApproval)throw new IOException("Subscription not approved");
-  Set<String> existing=subscriptions(id);if(!existing.isEmpty())return existing;
-  String body="{\"broadcaster_user_id\":"+id+",\"events\":[{\"name\":\""+EVENT+"\",\"version\":1}],\"method\":\"webhook\"}";
+  Set<String> existing=subscriptions(id,event);if(!existing.isEmpty())return existing;
+  String body="{\"broadcaster_user_id\":"+id+",\"events\":[{\"name\":\""+event+"\",\"version\":1}],\"method\":\"webhook\"}";
   try{request("POST","/events/subscriptions",body.getBytes(StandardCharsets.UTF_8));}
   catch(IOException e){ // An uncertain result is not blindly retried.
-   Set<String> readback=subscriptions(id);if(!readback.isEmpty())return readback;throw e;
+   Set<String> readback=subscriptions(id,event);if(!readback.isEmpty())return readback;throw e;
   }
-  Set<String> confirmed=subscriptions(id);if(confirmed.isEmpty())throw new IOException("Subscription not confirmed");
+  Set<String> confirmed=subscriptions(id,event);if(confirmed.isEmpty())throw new IOException("Subscription not confirmed");
   return confirmed;
  }
  PublicKey publicKey()throws IOException {

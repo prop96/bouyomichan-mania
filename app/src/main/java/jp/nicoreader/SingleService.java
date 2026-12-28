@@ -23,6 +23,53 @@ public final class SingleService extends Service {
  private final SpeechLookahead<SpeechJob,PrefetchKey,PrefetchedAudio> lookahead=new SpeechLookahead<>();
  private String program="";
  private String terminal=null;
+ // This is a timed CPU lease only. It cannot bypass Android Doze network restrictions.
+ private final ReadingAwakeController awake=new ReadingAwakeController(()->{
+  PowerManager pm=getSystemService(PowerManager.class);
+  if(pm==null)throw new IllegalStateException("Power manager unavailable");
+  PowerManager.WakeLock lock=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"BouyomichanMania:ActiveReading");
+  lock.setReferenceCounted(false);
+  return new ReadingAwakeController.Lease(){
+   public void take(long ms){lock.acquire(ms);}
+   public boolean held(){return lock.isHeld();}
+   public void drop(){lock.release();}
+  };
+ },SystemClock::elapsedRealtime);
+ private boolean awakeListening;
+ private final SharedPreferences.OnSharedPreferenceChangeListener awakePref=(prefs,key)->{
+  if(key!=null&&!key.equals(SpeechSettings.BACKGROUND_AWAKE_KEY))return;
+  final int run=generation;main.post(()->{
+   if(receiving&&run==generation){
+    awake.enabled(run,prefs.getBoolean(SpeechSettings.BACKGROUND_AWAKE_KEY,true));
+    scheduleAwake(run);
+   }
+  });
+ };
+ private final Runnable awakePulse=()->{
+  int run=generation;
+  if(!receiving)return;
+  if(phone!=null&&!phone.readyForWake())awake.verified(run,false);
+  else awake.pulse(run);
+  scheduleAwake(run);
+ };
+ private void beginAwake(int run){
+  SharedPreferences p=SpeechSettings.prefs(this);
+  awake.begin(run,p.getBoolean(SpeechSettings.BACKGROUND_AWAKE_KEY,true));
+  if(!awakeListening)try{p.registerOnSharedPreferenceChangeListener(awakePref);awakeListening=true;}
+  catch(RuntimeException unavailable){awake.enabled(run,false);}
+ }
+ private void scheduleAwake(int run){
+  main.removeCallbacks(awakePulse);
+  if(receiving&&run==generation&&awake.shouldPulse(run))main.postDelayed(awakePulse,ReadingAwakeController.CHECK_MS);
+ }
+ private void wakeReady(int run,boolean ready){
+  if(!receiving||run!=generation)return;
+  awake.verified(run,ready);scheduleAwake(run);
+ }
+ private void endAwake(){
+  main.removeCallbacks(awakePulse);awake.endAll();
+  if(awakeListening){awakeListening=false;try{SpeechSettings.prefs(this).unregisterOnSharedPreferenceChangeListener(awakePref);}catch(RuntimeException ignored){}}
+ }
  public IBinder onBind(Intent in){return null;}
  private void closeSources(){
   if(live!=null){live.close();live=null;}
@@ -42,7 +89,7 @@ public final class SingleService extends Service {
    String token=intent.getStringExtra("phone_session");
    if(receiving&&phone!=null&&phone.matches(token)){
     switch(action){case "PHONE_TUNNEL":phone.tunnel(token);break;case "PHONE_WEBHOOK":phone.webhookSaved(token);break;
-     case "PHONE_SUBSCRIBE":phone.subscribe(token);break;case "PHONE_CHECK_SUBSCRIPTION":phone.checkSubscription(token);break;}
+     case "PHONE_SUBSCRIBE":phone.subscribe(token);break;case "PHONE_SUBSCRIBE_CHAT_ONLY":phone.subscribe(token,false);break;case "PHONE_CHECK_SUBSCRIPTION":phone.checkSubscription(token);break;}
    }else if(!receiving)stopSelf(id);
    return START_NOT_STICKY;
   }
@@ -78,21 +125,22 @@ public final class SingleService extends Service {
   getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("reading","コメント読み上げ",NotificationManager.IMPORTANCE_LOW));
   startForeground(19,note("接続を開始しています"),android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
   if(SingleActivity.installed(this)==null){stopSelf();return START_NOT_STICKY;}
+  beginAwake(run); // No acquisition until the corresponding live receive route is verified.
   if(isKick){
    if(isPhone){
     KickPhoneCredentials c=KickPhoneCredentials.get(this);if(c==null){finish("Kick：スマホ中継の連携情報がありません。");return START_NOT_STICKY;}
     phone=new KickPhoneSession(this,kc,verified,c,(kind,text)->submit(run,kind,text),
       meta->main.post(()->{if(run==generation&&receiving)ReadingState.kickInfo(meta);}),
-      msg->main.post(()->{if(run==generation&&receiving)update(msg);}),
+      msg->main.post(()->{if(run==generation&&receiving){wakeReady(run,phone!=null&&phone.readyForWake());update(msg);}}),
       msg->main.post(()->{if(run==generation&&receiving)finish(msg);}),
-      ()->main.post(()->{if(run==generation&&receiving){manualReset++;clearSpeech("");}}));
+      ()->main.post(()->{if(run==generation&&receiving){wakeReady(run,false);manualReset++;clearSpeech("");}}));
     phone.start();return START_NOT_STICKY;
    }
    KickRelayConfig config=KickRelayConfig.get(this);
    if(config==null){finish("Kick：中継設定がありません");return START_NOT_STICKY;}
    kick=new KickComments(this,kc,config,verified==null?"":verified,s->submit(run,"viewer",s),s->main.post(()->{
      if(run==generation)kickStatus(s);
-   }),s->submit(run,"operator",s),meta->main.post(()->{if(run==generation)ReadingState.kickInfo(meta);}));
+   }),s->submit(run,"operator",s),s->submit(run,"gift",s),s->submit(run,"points",s),meta->main.post(()->{if(run==generation)ReadingState.kickInfo(meta);}));
    kick.start();
   }else if(isTwit){
    String token=fixture?"fixture-only":TwitAuth.token(this);
@@ -112,6 +160,7 @@ public final class SingleService extends Service {
   final int watch=++watchVersion;
   live=new LiveComments(id,s->submit(run,watch,"viewer",s),s->main.post(()->{
    if(run!=generation||watch!=watchVersion)return;
+   wakeReady(run,"NDGR接続済み".equals(s));
    if("番組終了".equals(s)||"配信未開始・読み上げ停止".equals(s)||"配信状態未確認・読み上げ停止".equals(s)||s.startsWith("匿名視聴不可")||s.startsWith("待機期限終了"))finish(s);
    else update(s);
   }),s->submit(run,watch,"operator",s),meta->main.post(()->{
@@ -127,6 +176,7 @@ public final class SingleService extends Service {
  }
  private void finish(String message){
   terminal=message;
+  endAwake();
   generation++;watchVersion++;receiving=false;closeSources();clearSpeech("");
   ReadingState.stop(message);
   Log.i("SingleBouyomi",message);
@@ -140,15 +190,24 @@ public final class SingleService extends Service {
   if(android.os.Build.VERSION.SDK_INT<android.os.Build.VERSION_CODES.TIRAMISU) getSystemService(NotificationManager.class).notify(19,note(message));
  }
  private void kickStatus(String state){
+  wakeReady(generation,"Kick: receiving comments".equals(state)||"Kick: receiving comments without notifications".equals(state)||"Kick: cursor reset".equals(state));
+  if(state.matches("Kick: dynamic start http [0-9]{3}")){
+   finish("Kick：PC中継が開始できませんでした（HTTP "+state.substring(state.length()-3)+"）。PC中継の状態を確認して、もう一度手動で開始してください");return;
+  }
   switch(state){
    case "Kick: verifying":update("Kick：中継サーバーに接続中");break;
    case "Kick: relay not ready":update("Kick：PC中継が準備中です");break;
    case "Kick: receiving comments":update("Kick：接続済み。新しいコメントを待っています");break;
+   case "Kick: receiving comments without notifications":update("Kick：通常コメント受信中。一部の通知購読は未確認です（PC中継ツールの更新・権限を確認してください）。");break;
    case "Kick: live status unknown":clearSpeech("");update("Kick：配信状況が未確認です。同じ配信の確認まで新着コメントを保留します。");break;
    case "Kick: stream ended or changed":finish("Kick：配信終了・読み上げ停止");break;
    case "Kick: legacy relay reading":update("Kick：旧PC中継・終了の自動検出不可。停止は手動で行ってください。");break;
    case "Kick: cursor reset":update("Kick：中継が再起動しました。新しいコメントから再開");break;
    case "Kick: authorization required":finish("Kick：中継トークンが無効です。設定を確認してください");break;
+   case "Kick: dynamic start timeout":finish("Kick：PC中継の開始応答が時間内に届きませんでした。PCと通信の状態を確認して、もう一度手動で開始してください");break;
+   case "Kick: dynamic start transport":finish("Kick：PC中継との開始通信に失敗しました。接続状態を確認して、もう一度手動で開始してください");break;
+   case "Kick: dynamic start storage failed":finish("Kick：開始情報を保存できませんでした。中継設定を確認して、もう一度手動で開始してください");break;
+   case "Kick: dynamic start invalid ack":finish("Kick：PC中継から対象配信の正しい開始応答を確認できませんでした。もう一度手動で開始してください");break;
    case "Kick: dynamic start failed":finish("Kick：対象配信の読み上げ開始を確認できませんでした。もう一度手動で開始してください");break;
    case "Kick: dynamic start conflict":finish("Kick：配信は続いている可能性がありますが、中継の開始を確認できません。少し待ってからもう一度開始してください。");break;
    case "Kick: previous session cleanup failed":finish("Kick：前回の中継を終了できません。PC中継との通信を確認し、少し待ってから開始してください。");break;
@@ -165,6 +224,7 @@ public final class SingleService extends Service {
    return;
   }
   Log.i("SingleBouyomi",progress);
+  wakeReady(generation,"TwitCasting: receiving comments".equals(progress));
   if(progress.startsWith("TwitCasting: movie ")){
    clearSpeech("");ReadingState.api("");ReadingState.program(progress.substring("TwitCasting: movie ".length()));
    return;
@@ -195,7 +255,7 @@ public final class SingleService extends Service {
   SpeechJob(int run,int epoch,String kind,String text){
    this.run=run;this.epoch=epoch;this.kind=kind;this.text=text;
   }
-  boolean enabled(SpeechSettings opts){return kind.equals("operator")?opts.operator:opts.viewer;}
+  boolean enabled(SpeechSettings opts){return kind.equals("gift")?opts.kickGift:kind.equals("points")?opts.kickPoints:kind.equals("operator")?opts.operator:opts.viewer;}
   @Override public void run(){speak(this);}
  }
  private long pendingCharacters(int run,int epoch,SpeechSettings opts){return pendingCharacters(run,epoch,opts,null);}
@@ -218,6 +278,7 @@ public final class SingleService extends Service {
    ReadingState.incoming();
    // If a reset was processed before this callback, discard this pre-reset receipt.
    if(receivedEpoch!=manualReset)return;
+   if(!SpeechSettings.notificationEnabled(this,kind))return;
    final int epoch=speechGeneration;
    try{
     worker.execute(new SpeechJob(run,epoch,kind,s));
@@ -240,11 +301,11 @@ public final class SingleService extends Service {
   PrefetchKey(SpeechSettings opts,int base){this.opts=opts;this.base=base;}
   @Override public boolean equals(Object o){
    if(!(o instanceof PrefetchKey))return false;PrefetchKey k=(PrefetchKey)o;SpeechSettings a=opts,b=k.opts;
-   return base==k.base&&a.tags==b.tags&&a.viewer==b.viewer&&a.operator==b.operator&&a.dictionary==b.dictionary&&
+   return base==k.base&&a.tags==b.tags&&a.viewer==b.viewer&&a.operator==b.operator&&a.kickGift==b.kickGift&&a.kickPoints==b.kickPoints&&a.dictionary==b.dictionary&&
     a.autoSpeed==b.autoSpeed&&a.contextual==b.contextual&&a.autoStart==b.autoStart&&a.autoRate==b.autoRate&&a.autoMax==b.autoMax&&
     a.mask==b.mask&&a.voice==b.voice&&a.limit==b.limit&&a.allowed==b.allowed&&a.custom.equals(b.custom)&&java.util.Arrays.equals(a.values,b.values);
   }
-  @Override public int hashCode(){return java.util.Objects.hash(base,opts.tags,opts.viewer,opts.operator,opts.dictionary,opts.autoSpeed,opts.contextual,
+  @Override public int hashCode(){return java.util.Objects.hash(base,opts.tags,opts.viewer,opts.operator,opts.kickGift,opts.kickPoints,opts.dictionary,opts.autoSpeed,opts.contextual,
    opts.autoStart,opts.autoRate,opts.autoMax,opts.mask,opts.voice,opts.limit,opts.allowed,opts.custom,java.util.Arrays.hashCode(opts.values));}
  }
  private static final class PrefetchedAudio{
@@ -255,7 +316,7 @@ public final class SingleService extends Service {
   SpeechPlaybackPlan.check(cancelled);
   String s=job.text;if(s.length()>128)return null;
   boolean contextual=opts.contextual&&opts.dictionary&&opts.custom.isEmpty()&&!SpeechRules.hasExplicitTag(s,opts.limit);
-  List<SpeechRules.Part> parts=SpeechRules.split(s,opts.activeMask(),opts.profile(opts.voice,base),opts.limit);
+  List<SpeechRules.Part> parts=SpeechRules.split(s,SpeechSettings.notification(job.kind)?0:opts.activeMask(),opts.profile(opts.voice,base),opts.limit);
   if(parts.size()!=1)return null;
   SpeechRules.Part part=parts.get(0);
   if(part.reverb!=PcmReverb.NONE)return null;
@@ -271,6 +332,7 @@ public final class SingleService extends Service {
   // The optional primary uses exactly the same guarded path as normal playback.
   // A failed revised call falls through to the original symbols; cancellation propagates.
   SpeechPlaybackPlan.Prepared age=SpeechPlaybackPlan.tryAgePrimary(engine,part,plan,baseline,opts.dictionary&&opts.custom.isEmpty(),cancelled);
+  if(age==null)age=SpeechPlaybackPlan.tryScriptPrimary(engine,part,plan,baseline,opts.dictionary&&opts.custom.isEmpty(),cancelled);
   byte[] wav;
   if(age!=null){symbols=age.calls.get(0);wav=age.wav;}
   else wav=PcmReverb.apply(engine.synth(part.voice,symbols,part.speed),part.reverb);
@@ -302,7 +364,9 @@ public final class SingleService extends Service {
  }
  private void playAudio(SpeechJob job,byte[] wav,int pitch,int left,int right,boolean last,Runnable started)throws java.io.IOException,InterruptedException{
   long begin=BuildConfig.LOCAL_FIXTURE?System.nanoTime():0;PrefetchWindow window=new PrefetchWindow();
-  try{SingleVoice.play(this,wav,pitch,left,right,()->!valid(job.run,job.epoch),()->{
+  try{
+    if(!SpeechSettings.notificationEnabled(this,job.kind))throw new InterruptedException();
+    SingleVoice.play(this,wav,pitch,left,right,()->!valid(job.run,job.epoch)||!SpeechSettings.notificationEnabled(this,job.kind),()->{
    if(BuildConfig.LOCAL_FIXTURE)Log.i("SingleBouyomi","PLAYER_START "+TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-begin)+" "+System.nanoTime());
    started.run();
    // Only launch after the final clip has started. All rendering of this comment is finished.
@@ -342,7 +406,7 @@ public final class SingleService extends Service {
     outcome(run,epoch,true,"直近のコメントを読み上げました");return;
    }
    boolean contextual=opts.contextual&&opts.dictionary&&opts.custom.isEmpty()&&!SpeechRules.hasExplicitTag(s,opts.limit);
-   java.util.List<SpeechRules.Part> speechParts=SpeechRules.split(s,opts.activeMask(),opts.profile(opts.voice,base),opts.limit);
+   java.util.List<SpeechRules.Part> speechParts=SpeechRules.split(s,SpeechSettings.notification(kind)?0:opts.activeMask(),opts.profile(opts.voice,base),opts.limit);
    final String literalSource=TrustedQuestionSpace.eligibleSource(s,speechParts,contextual);
    for(int partAt=0;partAt<speechParts.size();){
     int end=Math.min(speechParts.size(),partAt+PcmTimeline.MAX_PIECES);SpeechTimeline.Prepared timeline=null;
@@ -408,8 +472,9 @@ public final class SingleService extends Service {
   finally{main.post(()->{if(valid(run,epoch))ReadingState.speaking("");});}
  }
  private void outcome(int run,int epoch,boolean played,String note){main.post(()->{if(valid(run,epoch))ReadingState.outcome(played,note);});}
+ @Override public void onTaskRemoved(Intent rootIntent){endAwake();super.onTaskRemoved(rootIntent);}
  @Override public void onDestroy(){
-  generation++;receiving=false;closeSources();lookahead.close();worker.shutdownNow();ReadingState.stop(terminal==null?"停止中":terminal);super.onDestroy();
+  endAwake();generation++;receiving=false;closeSources();lookahead.close();worker.shutdownNow();ReadingState.stop(terminal==null?"停止中":terminal);super.onDestroy();
  }
 }
 

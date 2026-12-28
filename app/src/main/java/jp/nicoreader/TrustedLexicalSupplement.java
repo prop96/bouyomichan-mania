@@ -15,6 +15,22 @@ final class TrustedLexicalSupplement {
   final String surface,reading;final Atom[] tokens;
   Entry(String s,String r,Atom... p){surface=s;reading=r;tokens=p;}
  }
+ // User-confirmed ordinary noun. This entry is independent of experimental context decoding.
+ private static final Entry SNOW_ROAD=new Entry("\u96ea\u9053","\u3086\u304d\u307f\u3061",new Atom("\u96ea",true,"\u30e6\u30ad","\u540d\u8a5e","\u4e00\u822c"),new Atom("\u9053",true,"\u30c9\u30a6","\u540d\u8a5e","\u63a5\u5c3e"));
+ static Entry matchSnowRoad(String text,List<Token> tokens,int index){
+  if(index+2>tokens.size())return null;
+  Token first=tokens.get(index),second=tokens.get(index+1);
+  int at=first.getPosition(),end=at+2;
+  if(at<0||end>text.length()||!text.regionMatches(at,SNOW_ROAD.surface,0,2)||second.getPosition()!=at+1)return null;
+  if(!SNOW_ROAD.tokens[0].matches(first)||!SNOW_ROAD.tokens[1].matches(second))return null;
+  // Do not infer a longer compound or personal name.
+  if(at>0&&Character.UnicodeScript.of(text.codePointBefore(at))==Character.UnicodeScript.HAN||end<text.length()&&Character.UnicodeScript.of(text.codePointAt(end))==Character.UnicodeScript.HAN)return null;
+  if(index+2<tokens.size()){
+   Token following=tokens.get(index+2);
+   if(following.getPosition()==end&&Set.of("\u3055\u3093","\u3055\u307e","\u69d8","\u541b","\u304f\u3093","\u3061\u3083\u3093","\u6c0f").contains(following.getSurface()))return null;
+  }
+  return SNOW_ROAD;
+ }
  private static final Entry[] ITEMS={
   new Entry("\u4e00\u6669\u4e2d","\u3072\u3068\u3070\u3093\u3058\u3085\u3046",new Atom("\u4e00",true,"\u30a4\u30c1","\u540d\u8a5e","\u6570"),new Atom("\u6669",true,"\u30d0\u30f3","\u540d\u8a5e","\u63a5\u5c3e"),new Atom("\u4e2d",true,"\u30c1\u30e5\u30a6","\u540d\u8a5e","\u63a5\u5c3e")),
   new Entry("\u6570\u65e5\u5f8c","\u3059\u3046\u3058\u3064\u3054",new Atom("\u6570",true,"\u30b9\u30a6","\u540d\u8a5e","\u6570"),new Atom("\u65e5",true,"\u30cb\u30c1","\u540d\u8a5e","\u63a5\u5c3e"),new Atom("\u5f8c",true,"\u30b4","\u540d\u8a5e","\u63a5\u5c3e")),

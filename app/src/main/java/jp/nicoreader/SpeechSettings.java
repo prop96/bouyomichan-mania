@@ -2,9 +2,10 @@ package jp.nicoreader;
 import android.content.*;
 
 final class SpeechSettings {
- static final String NAME="speech-settings";
+ static final String NAME="speech-settings", BACKGROUND_AWAKE_KEY="backgroundReadingAwake";
  static final String[] VOICES={"a) 中性","b) 女性2","d) 男性2","g) 機械2","h) 男性1","r) ロボット","t) 機械1","y) 女性1"};
- final boolean tags, viewer, operator, dictionary, autoSpeed, contextual;
+ static final String KICK_GIFT_KEY="kickGiftReading", KICK_POINTS_KEY="kickPointsReading";
+ final boolean tags, viewer, operator, dictionary, autoSpeed, contextual, kickGift,kickPoints;
  final int autoStart, autoRate, autoMax;
  static final String[] CHOICES={"指定なし（標準の声）","中性","女性2","男性2","機械2","男性1","ロボット","機械1","女性1"};
  static final String[] KEYS={"baseSpeed","baseTone","baseVolume","speedMin","speedMax","toneMin","toneMax","volumeMin","volumeMax"};
@@ -16,9 +17,11 @@ final class SpeechSettings {
  final int[] values=new int[KEYS.length];
  final String custom;
  static SharedPreferences prefs(Context c){return c.getSharedPreferences(NAME,Context.MODE_PRIVATE);}
+ static boolean notification(String kind){return "gift".equals(kind)||"points".equals(kind);}
+ static boolean notificationEnabled(Context c,String kind){return !notification(kind)||prefs(c).getBoolean("gift".equals(kind)?KICK_GIFT_KEY:KICK_POINTS_KEY,true);}
  SpeechSettings(Context c) {
   SharedPreferences p=prefs(c);tags=p.getBoolean("tags",true);viewer=p.getBoolean("viewer",true);
-  operator=p.getBoolean("operator",true);dictionary=p.getBoolean("dictionary",true);
+  operator=p.getBoolean("operator",true);dictionary=p.getBoolean("dictionary",true);kickGift=p.getBoolean(KICK_GIFT_KEY,true);kickPoints=p.getBoolean(KICK_POINTS_KEY,true);
   int savedMask=p.getInt("mask",SpeechRules.all());
   mask=(savedMask&~SpeechRules.REVERB)|(p.getBoolean("reverbTag",savedMask!=0)?SpeechRules.REVERB:0);voice=SpeechRules.clamp(p.getInt("defaultVoice",p.getInt("voice",7)==7?SpeechRules.NONE:p.getInt("voice",SpeechRules.NONE)),-1,7);
   allowed=p.getInt("allowedVoices",255)&255;

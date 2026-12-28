@@ -389,6 +389,10 @@ final class ReadingFrontend {
      g=new Group();g.add("\u3044\u307e");groups.add(g);prev=null;continue;
     }
    }
+    // Ordinary user-confirmed lexical correction is independent of the context model.
+    // Imported/custom source rules were consumed by tokens() before reaching this tokenizer.
+    TrustedLexicalSupplement.Entry snowRoad=dictionary?TrustedLexicalSupplement.matchSnowRoad(s,localTokens,localIndex):null;
+    if(snowRoad!=null){g=new Group();g.add(snowRoad.reading);groups.add(g);localIndex+=snowRoad.tokens.length-1;prev=localTokens.get(localIndex);continue;}
    if(trustedStockReadings){
     TrustedLexicalSupplement.Entry supplemental=TrustedLexicalSupplement.match(s,localTokens,localIndex);
     if(supplemental!=null){
@@ -632,7 +636,8 @@ final class ReadingFrontend {
    if(initialItemCount&&t.getPosition()==0&&t.isKnown()&&surface.equals("\u54c1")&&pos.equals("\u540d\u8a5e")&&p.equals("\u30b7\u30ca")&&(localIndex+1>=localTokens.size()||!localTokens.get(localIndex+1).getPartOfSpeechLevel1().equals("\u52a9\u52d5\u8a5e")&&!localTokens.get(localIndex+1).getSurface().equals("\u3067")))p="\u30d2\u30f3";
    String y=WordReadings.kana(p,false);
    // Preserve the existing historical path for every non-isolated-letter token.
-   if(surface.matches("[\\\\p{IsKatakana}ー]+")&&WordReadings.kana(surface,false).equals(y))y=surface;
+    // Keep only the former legitimate literal long mark case. Do not pass ASCII as kana.
+    if(!y.isEmpty()&&surface.codePoints().allMatch(cp->cp==0x30fc)&&WordReadings.kana(surface,false).equals(y))y=surface;
    if(y.isEmpty()){
     StringBuilder punctuation=new StringBuilder();
     for(int k=0;k<surface.length();k++){

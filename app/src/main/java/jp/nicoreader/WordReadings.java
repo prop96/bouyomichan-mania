@@ -75,7 +75,8 @@ final class WordReadings {
  private static void sort(List<Rule> rules){rules.sort(Comparator.comparingInt((Rule r)->r.key.length()).reversed());}
  Rule find(String s,int pos,boolean includeBase,String customText){
   if(!customText.equals(cachedCustom)){custom=parseCustom(customText);cachedCustom=customText;}
-  Rule x=find(custom,s,pos,false);return x!=null||!includeBase?x:find(base,s,pos,true);
+  Rule x=find(custom,s,pos,false);if(x!=null||!includeBase)return x;
+  x=find(base,s,pos,true);return x!=null?x:TrustedEnglishLoans.find(s,pos);
  }
  private static Rule find(List<Rule> list,String s,int i,boolean stock) {
   for(Rule r:list){

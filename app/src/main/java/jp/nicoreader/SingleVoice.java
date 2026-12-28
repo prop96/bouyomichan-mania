@@ -156,7 +156,7 @@ final class SingleVoice {
  private List<String> readings(String s,boolean dictionary,String custom,boolean plainUntaggedPart,String literalSource,boolean romanEnabled,boolean kataEnabled,boolean allowCrossSmall)throws IOException{
   return readings(s,dictionary,custom,plainUntaggedPart,literalSource,romanEnabled,kataEnabled,allowCrossSmall,null);
  }
- static final class ReadPlan {List<String> chunks;String continuous,logical,agePrimary;boolean spaceRestored,nasalRestored,multiLongRestored,leadingSpaceRestored,groupedExclamationRestored;List<String> spaceFallback;final int capacity;ReadPlan(int capacity){this.capacity=capacity;}}
+ static final class ReadPlan {List<String> chunks;String continuous,logical,agePrimary,betweenPrimary,scriptPrimary,twoSentencePrimary,groupedLiteralPrimary,betweenScriptPrimary;boolean spaceRestored,nasalRestored,multiLongRestored,leadingSpaceRestored,groupedExclamationRestored;List<String> spaceFallback,unknownSpanPrimary;final int capacity;ReadPlan(int capacity){this.capacity=capacity;}}
  ReadPlan plan(String s,boolean dictionary,String custom,boolean plainUntaggedPart,String literalSource,boolean romanEnabled,boolean kataEnabled,int capacity)throws IOException{
   ReadPlan plan=new ReadPlan(capacity);plan.chunks=readings(s,dictionary,custom,plainUntaggedPart,literalSource,romanEnabled,kataEnabled,true,plan);return plan;
  }
@@ -173,6 +173,10 @@ final class SingleVoice {
    if(kana!=null)return Collections.singletonList(kana);
   }
   if(romanEnabled&&dictionary&&custom.isEmpty()&&model!=null){
+   String loan=TrustedEnglishLoans.exactStandalone(s,words);
+   if(loan!=null)return Collections.singletonList(loan);
+   String repeated=TrustedStandaloneConsonant.render(s,words);
+   if(repeated!=null)return Collections.singletonList(repeated);
    String slashRoman=TrustedBackslashRoman.render(s,words);
    if(slashRoman!=null)return Collections.singletonList(slashRoman);
    String roman=TrustedRomanText.render(s,words);
@@ -599,6 +603,75 @@ final class SingleVoice {
       side->readings(side,true,"",plainUntaggedPart,null,romanEnabled,kataEnabled,false),plan.capacity);
      if(!fixed.equals(ageRaw))plan.agePrimary=fixed;
     }catch(IOException|RuntimeException invalid){/* Original plan remains complete. */}
+  }
+  // A second independent reading candidate may replace only an already eligible dry
+  // continuous primary. All ordinary chunks and the original long-call fallback stay intact.
+  if(allowCrossSmall&&plan!=null&&kataEnabled&&dictionary&&custom.isEmpty()&&model!=null&&
+     literalNasalSource.equals(s)&&plan.agePrimary==null&&plan.continuous!=null&&
+     finalResult.size()>1&&finalResult.size()<=PcmJoin.MAX_CHUNKS&&!plan.spaceRestored&&
+     !plan.nasalRestored&&!plan.multiLongRestored&&!plan.leadingSpaceRestored&&
+     !plan.groupedExclamationRestored&&plan.spaceFallback==null){
+   try{String fixed=TrustedBetweenContinuous.restore(s,plan.continuous,frontend.tokenizer(),words,
+      side->readings(side,true,"",plainUntaggedPart,null,romanEnabled,kataEnabled,false),plan.capacity);
+     if(!fixed.equals(plan.continuous))plan.betweenPrimary=fixed;
+    }catch(IOException|RuntimeException invalid){/* Original plan remains complete. */}
+  }
+  // Pure source kana only: the known initial noun's written script is an optional
+  // short direct payload. Existing normal and failure paths keep the original payload.
+  if(allowCrossSmall&&plan!=null&&kataEnabled&&dictionary&&custom.isEmpty()&&model!=null&&
+     literalNasalSource.equals(s)&&plan.agePrimary==null&&plan.betweenPrimary==null&&
+     plan.logical==null&&plan.continuous==null&&!plan.spaceRestored&&!plan.nasalRestored&&
+     !plan.multiLongRestored&&!plan.leadingSpaceRestored&&!plan.groupedExclamationRestored&&
+     plan.spaceFallback==null&&finalResult.size()==1){
+   String prior=finalResult.get(0);try{String fixed=TrustedLiteralNounScript.restore(s,prior,frontend.tokenizer(),words,
+      side->readings(side,true,"",plainUntaggedPart,null,romanEnabled,kataEnabled,false));
+     if(!fixed.equals(prior))plan.scriptPrimary=fixed;
+    }catch(IOException|RuntimeException invalid){/* Original plan remains complete. */}
+  }
+  // Exactly two source sentences and a proven artificial stop at a near-cap
+  // internal shard boundary. Keep the original complete two-call plan as fallback.
+  if(allowCrossSmall&&plan!=null&&kataEnabled&&dictionary&&custom.isEmpty()&&model!=null&&
+     literalNasalSource.equals(s)&&plan.agePrimary==null&&plan.betweenPrimary==null&&plan.scriptPrimary==null&&
+     plan.logical==null&&plan.continuous==null&&!plan.spaceRestored&&!plan.nasalRestored&&!plan.multiLongRestored&&
+     !plan.leadingSpaceRestored&&!plan.groupedExclamationRestored&&plan.spaceFallback==null&&finalResult.size()==2){
+   try{plan.twoSentencePrimary=TrustedTwoSentenceStopSeam.join(s,finalResult,words,
+      side->readings(side,true,"",plainUntaggedPart,null,romanEnabled,kataEnabled,false),plan.capacity);}
+    catch(IOException|RuntimeException invalid){/* Original plan remains complete. */}
+  }
+  // Retain the written initial noun script inside one existing, space-restored
+  // source group. Only the optional successful grouped call can change.
+  if(allowCrossSmall&&plan!=null&&kataEnabled&&dictionary&&custom.isEmpty()&&model!=null&&
+     literalNasalSource.equals(s)&&plan.spaceRestored&&plan.logical!=null&&plan.continuous!=null&&
+     plan.logical.equals(plan.continuous)&&finalResult.size()>1&&!plan.nasalRestored&&!plan.multiLongRestored&&
+     !plan.leadingSpaceRestored&&!plan.groupedExclamationRestored&&plan.agePrimary==null&&
+     plan.betweenPrimary==null&&plan.scriptPrimary==null&&plan.twoSentencePrimary==null){
+   try{String fixed=TrustedGroupedLiteralWa.restore(s,plan.logical,frontend.tokenizer(),words,
+      side->readings(side,true,"",plainUntaggedPart,null,romanEnabled,kataEnabled,false),plan.capacity);
+     if(!fixed.equals(plan.logical))plan.groupedLiteralPrimary=fixed;
+    }catch(IOException|RuntimeException invalid){/* Original groups and fallbacks stay complete. */}
+  }
+  // Preserve a simple written terminal common noun only in the already
+  // source-aligned interval primary. A separate optional payload keeps its
+  // proven reading correction and all original fallbacks available.
+  if(allowCrossSmall&&plan!=null&&kataEnabled&&dictionary&&custom.isEmpty()&&model!=null&&
+     literalNasalSource.equals(s)&&plan.betweenPrimary!=null&&plan.agePrimary==null){
+   try{String fixed=TrustedTerminalLiteralBetween.restore(s,plan.betweenPrimary,frontend.tokenizer(),words,
+      side->readings(side,true,"",plainUntaggedPart,null,romanEnabled,kataEnabled,false),plan.capacity);
+     if(!fixed.equals(plan.betweenPrimary))plan.betweenScriptPrimary=fixed;
+   }catch(IOException|RuntimeException invalid){/* Keep verified interval primary. */}
+  }
+  // One unique source-local anchor and an identical suffix prove the
+  // target even when unrelated earlier conversion displaced its global index.
+  // Keep the original complete join as an optional failure fallback.
+  if(allowCrossSmall&&plan!=null&&kataEnabled&&dictionary&&custom.isEmpty()&&model!=null&&
+     literalNasalSource.equals(s)&&plan.agePrimary==null&&plan.betweenPrimary==null&&plan.scriptPrimary==null&&
+     plan.twoSentencePrimary==null&&plan.groupedLiteralPrimary==null&&plan.betweenScriptPrimary==null&&
+     plan.logical==null&&plan.continuous==null&&!plan.spaceRestored&&!plan.nasalRestored&&!plan.multiLongRestored&&
+     !plan.leadingSpaceRestored&&!plan.groupedExclamationRestored&&plan.spaceFallback==null&&
+     finalResult.size()>1&&finalResult.size()<=PcmJoin.MAX_CHUNKS){
+   try{List<String> fixed=TrustedUnknownDaySpan.restore(s,finalResult,frontend.tokenizer(),words);
+    if(!fixed.equals(finalResult))plan.unknownSpanPrimary=fixed;
+   }catch(RuntimeException invalid){/* Original complete join remains available. */}
   }
   return finalResult;
  }

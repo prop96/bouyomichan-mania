@@ -15,44 +15,107 @@ import android.widget.EditText;
 import android.widget.Toast;
 import java.util.function.BooleanSupplier;
 
-/** A single best-effort fresh-launch check. Uses the app's existing RoseDialog theme. */
+/** Single automatic startup check and explicit repeatable manual check. */
 final class StartupUpdatePrompt {
  private final Activity owner;
  private final BooleanSupplier idle;
  private final ReleaseUpdateCheck.LaunchGate gate;
+ private final Fetcher fetcher;
  private final Handler main=new Handler(Looper.getMainLooper());
- private volatile boolean cancelled;
- private boolean closed;
- private Thread worker;
+ // Serialize even across an Activity recreation: cancellation cannot create concurrent requests.
+ private static final java.util.concurrent.ExecutorService CHECKS=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"release-update-check");t.setDaemon(true);return t;});
+ interface Fetcher {ReleaseUpdateCheck.Check fetch(BooleanSupplier cancelled);}
+ private static final class Work {
+  volatile boolean cancelled;boolean manual;java.util.concurrent.Future<?> future;
+  Work(boolean manual){this.manual=manual;}
+ }
+ private boolean foreground,closed;
+ private Work task;
  private AlertDialog dialog;
  StartupUpdatePrompt(Activity owner,boolean fresh,BooleanSupplier idle){
-  this.owner=owner;this.idle=idle;gate=new ReleaseUpdateCheck.LaunchGate(fresh);
+  this(owner,fresh,idle,cancelled->ReleaseUpdateCheck.fetchResult(BuildConfig.VERSION_NAME,cancelled));
  }
+ StartupUpdatePrompt(Activity owner,boolean fresh,BooleanSupplier idle,Fetcher fetcher){
+  this.owner=owner;this.idle=idle;this.fetcher=fetcher;gate=new ReleaseUpdateCheck.LaunchGate(fresh);
+ }
+ private boolean visible(){return foreground&&!closed&&!owner.isFinishing()&&!owner.isDestroyed();}
  void resume(){
   if(closed)return;
-  if(gate.resume()){
-   worker=new Thread(()->{
-    ReleaseUpdateCheck.Release release=ReleaseUpdateCheck.fetch(BuildConfig.VERSION_NAME,()->cancelled);
-    if(!cancelled)main.post(()->{if(closed||cancelled)return;worker=null;gate.receive(release);consider();});
-   },"release-update-check");worker.setDaemon(true);worker.start();
-  }
+  foreground=true;
+  if(gate.resume())start(false);
   consider();
  }
  void windowFocusChanged(){consider();}
  void userInteraction(){gate.touch();}
- void pause(){gate.pause();cancelled=true;if(worker!=null)worker.interrupt();if(dialog!=null)dialog.dismiss();}
- void destroy(){closed=true;pause();main.removeCallbacksAndMessages(null);worker=null;}
+ void pause(){foreground=false;gate.pause();cancelTask();dismissDialog();}
+ void destroy(){closed=true;pause();main.removeCallbacksAndMessages(null);}
+ private void cancelTask(){
+  Work w=task;task=null;
+  if(w!=null){w.cancelled=true;if(w.future!=null)w.future.cancel(true);}
+ }
+ private void dismissDialog(){
+  AlertDialog old=dialog;dialog=null;if(old!=null)old.dismiss();
+ }
+ private void show(AlertDialog d,Runnable dismissed){
+  dialog=d;d.setOnDismissListener(ignored->{if(dialog==d){dialog=null;dismissed.run();}});d.show();
+ }
+ // Called only by the explicit menu item, even after startup was dismissed/suppressed.
+ void manual(){
+  if(!visible()||BuildConfig.LOCAL_FIXTURE)return;
+  if(!idle.getAsBoolean()){
+   Toast.makeText(owner,"読み上げ停止後にアップデートを確認してください。",Toast.LENGTH_SHORT).show();return;
+  }
+  if(dialog!=null||task!=null&&task.manual)return;
+  // Promote an in-flight automatic check rather than make a duplicate HTTP request.
+  gate.pause();
+  if(task!=null){task.manual=true;showChecking(task);return;}
+  start(true);
+ }
+ private void showChecking(Work w){
+  AlertDialog checking=new AlertDialog.Builder(owner).setTitle("アップデート確認").setMessage("確認しています…")
+   .setNegativeButton("キャンセル",(d,x)->{}).create();
+  show(checking,()->{if(task==w)cancelTask();});
+ }
+ private void start(boolean manual){
+  if(!visible()||task!=null)return;
+  Work w=new Work(manual);task=w;
+  if(manual)showChecking(w);
+  w.future=CHECKS.submit(()->{
+   if(w.cancelled)return;
+   ReleaseUpdateCheck.Check result=fetcher.fetch(()->w.cancelled);
+   if(!w.cancelled)main.post(()->complete(w,result));
+  });
+ }
+ private void complete(Work w,ReleaseUpdateCheck.Check result){
+  if(task!=w||w.cancelled||!visible())return;
+  task=null;
+  if(!w.manual){gate.receive(result==null?null:result.release);consider();return;}
+  dismissDialog();
+  if(!idle.getAsBoolean())return; // A concurrent reading start cannot be interrupted.
+  if(result!=null&&result.outcome==ReleaseUpdateCheck.Outcome.UPDATE){showDownload(result.release,true);return;}
+  String message=result!=null&&result.outcome==ReleaseUpdateCheck.Outcome.LATEST
+   ?"現在のバージョンは最新版です。":"アップデートを確認できませんでした。通信状況を確認して、もう一度お試しください。";
+  show(new AlertDialog.Builder(owner).setTitle("アップデート確認").setMessage(message)
+   .setPositiveButton("閉じる",(d,x)->{}).create(),()->{});
+ }
  private void consider(){
-  if(closed||owner.isFinishing()||owner.isDestroyed())return;
+  if(!visible()||dialog!=null||task!=null&&task.manual)return;
   ReleaseUpdateCheck.Release release=gate.take(owner.hasWindowFocus(),idle.getAsBoolean(),owner.getCurrentFocus() instanceof EditText);
-  if(release==null)return;
-  dialog=new AlertDialog.Builder(owner).setTitle("\u30a2\u30c3\u30d7\u30c7\u30fc\u30c8")
-   .setMessage("\u65b0\u3057\u3044\u30d0\u30fc\u30b8\u30e7\u30f3 "+release.version+" \u304c\u5229\u7528\u3067\u304d\u307e\u3059\u3002\u66f4\u65b0\u3057\u307e\u3059\u304b\uff1f")
-   .setPositiveButton("\u306f\u3044",(d,w)->download(release)).setNegativeButton("\u3044\u3044\u3048",(d,w)->{}).create();
-  dialog.setOnDismissListener(d->dialog=null);dialog.show();
+  if(release!=null)showDownload(release,false);
+ }
+ private void showDownload(ReleaseUpdateCheck.Release release,boolean manual){
+  if(release==null||!visible()||dialog!=null)return;
+  boolean[] used={false};
+  AlertDialog d=new AlertDialog.Builder(owner).setTitle(manual?"アップデート確認":"アップデート")
+   .setMessage(manual?"アップデートがあります。アップデートを開始しますか？":"新しいバージョン "+release.version+" が利用できます。更新しますか？")
+   .setPositiveButton("はい",(which,x)->{
+    if(dialog!=which||used[0]||!visible()||!idle.getAsBoolean())return;
+    used[0]=true;download(release);
+   }).setNegativeButton("いいえ",(which,x)->{}).create();
+  show(d,()->{});
  }
  private void download(ReleaseUpdateCheck.Release release){
-  if(closed||cancelled||owner.isFinishing()||owner.isDestroyed())return;
+  if(!visible()||!idle.getAsBoolean())return;
   try{
    DownloadManager manager=owner.getSystemService(DownloadManager.class);
    if(manager==null)throw new IllegalStateException("No download manager");

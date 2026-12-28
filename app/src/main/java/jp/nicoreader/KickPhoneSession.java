@@ -17,6 +17,7 @@ final class KickPhoneSession implements AutoCloseable {
  private static volatile State last=new State("",Phase.IDLE,"","");
  private static volatile KickPhoneSession current;
  static State state(){return last;}
+ static boolean relayReady(){KickPhoneSession s=current;return s!=null&&s.expected(Phase.READY)&&s.connected()&&s.webhook!=null&&!s.readyIds.isEmpty()&&s.url.startsWith("https://");}
  static String chatIndicator(){KickPhoneSession s=current;KickPhoneWebhook h=s==null?null:s.webhook;return h==null?"":h.publicStatus();}
  private final String id=UUID.randomUUID().toString(),slug,expectedLiveId;
  private final android.content.Context context;
@@ -42,11 +43,14 @@ final class KickPhoneSession implements AutoCloseable {
  private volatile String url="";
  private volatile int publication;
  private boolean checkingSubscription;
- private Set<String> readyIds=Set.of();
+ private Set<String> readyIds=Set.of(),readyGiftIds=Set.of(),readyPointIds=Set.of();
+ private final boolean wantGift,wantPoints;
+ static boolean wantsGift(){KickPhoneSession s=current;return s!=null&&s.wantGift;}
+ static boolean wantsPoints(){KickPhoneSession s=current;return s!=null&&s.wantPoints;}
  private long liveDelay;
  KickPhoneSession(android.content.Context context,String slug,String expectedLiveId,KickPhoneCredentials credentials,BiConsumer<String,String> sink,Consumer<ProgramInfo> info,Consumer<String> status,Consumer<String> terminal,Runnable pauseSpeech){
   if(!KickStreamGuard.validId(expectedLiveId))throw new IllegalArgumentException("live ID required");
-  this.context=context.getApplicationContext();this.platform=new KickPhonePlatform(this.context);this.liveDelay=platform.pollMs();this.slug=slug;this.expectedLiveId=expectedLiveId.toLowerCase(Locale.ROOT);this.credentials=credentials;
+  this.context=context.getApplicationContext();this.wantGift=SpeechSettings.notificationEnabled(this.context,"gift");this.wantPoints=SpeechSettings.notificationEnabled(this.context,"points");this.platform=new KickPhonePlatform(this.context);this.liveDelay=platform.pollMs();this.slug=slug;this.expectedLiveId=expectedLiveId.toLowerCase(Locale.ROOT);this.credentials=credentials;
   this.sink=sink;this.info=info;this.status=status;this.terminal=terminal;this.pauseSpeech=pauseSpeech;current=this;
  }
  private synchronized void state(Phase p,String message){if(stopped)return;phase=p;last=new State(id,p,message,url);status.accept(message);}
@@ -54,6 +58,7 @@ final class KickPhoneSession implements AutoCloseable {
  private boolean expected(Phase p){return !stopped&&phase==p;}
  private boolean freshLive(){return !stopped&&liveConfirmed&&android.os.SystemClock.elapsedRealtime()-lastLiveCheck<=30000;}
  private boolean connected(){KickPhoneTunnelHandle t=tunnel;return t!=null&&t.connected();}
+ boolean readyForWake(){return expected(Phase.READY)&&freshLive()&&connected();}
  private void run(Runnable r){if(stopped)return;try{worker.execute(()->{if(!stopped)r.run();});}catch(RejectedExecutionException ignored){}}
  void start(){state(Phase.CHECKING,"Kick：公式APIで配信と連携を確認しています");run(()->{
   try{
@@ -120,7 +125,7 @@ final class KickPhoneSession implements AutoCloseable {
   state(Phase.STARTING,"公開中継を開始しています");run(()->{
    try{
     KickPhoneWebhook h=new KickPhoneWebhook(0,channel.id,channel.slug,streamStartMillis,Collections.emptySet(),key,(kind,text)->{
-     if(expected(Phase.READY)&&freshLive()&&connected())sink.accept(kind,text);
+     if(expected(Phase.READY)&&freshLive()&&connected()&&SpeechSettings.notificationEnabled(context,kind))sink.accept(kind,text);
     },System::currentTimeMillis);
     synchronized(this){if(stopped){h.close();return;}webhook=h;}
     h.start();if(getStatus(h.port())!=404)throw new IOException("listener verification");
@@ -203,33 +208,47 @@ final class KickPhoneSession implements AutoCloseable {
   if(!freshLive()){state(Phase.WEBHOOK,"同じ配信の確認ができてから設定を続けてください。");return;}
   state(Phase.LOOKUP,"購読登録状況を確認しています");run(()->{
    try{Set<String> existing=api.subscriptions(channel.id);if(stopped)return;
-    if(existing.isEmpty())state(Phase.CONFIRM,"コメント購読は未登録です。登録を確認してください。");
-    else ready(existing,"登録済み購読を再利用しました。");
+    Set<String> gifts=Set.of();if(wantGift)try{gifts=api.subscriptions(channel.id,KickPhoneApi.GIFT_EVENT);}catch(IOException ignored){}
+    Set<String> points=Set.of();if(wantPoints)try{points=api.subscriptions(channel.id,KickPhoneApi.POINTS_EVENT);}catch(IOException ignored){}
+    if(stopped)return;
+    if(existing.isEmpty()||wantGift&&gifts.isEmpty()||wantPoints&&points.isEmpty())state(Phase.CONFIRM,"未登録の購読があります。登録を確認してください。");
+    else ready(existing,gifts,points,"登録済み購読を再利用しました。");
    }catch(Exception e){fail("購読状況を確認できませんでした。");}
   });
  }
- synchronized void subscribe(String token){
+ synchronized void subscribe(String token){subscribe(token,wantGift||wantPoints);}
+ synchronized void subscribe(String token,boolean includeNotifications){
   if(!matches(token)||!expected(Phase.CONFIRM)||!connected())return;
   if(!freshLive()){state(Phase.CONFIRM,"同じ配信の確認ができてから登録してください。");return;}
   state(Phase.SUBSCRIBING,"コメント購読を登録しています");run(()->{
-   try{Set<String> ids=api.subscribeConfirmed(channel.id,true);if(!stopped)ready(ids,"コメント購読を登録しました。");}
+   try{Set<String> ids=api.subscribeConfirmed(channel.id,true);if(stopped)return;
+    Set<String> gifts=Set.of(),points=Set.of();boolean giftRequested=wantGift&&includeNotifications,pointsRequested=wantPoints&&includeNotifications;
+    if(giftRequested)try{gifts=api.subscribeConfirmed(channel.id,KickPhoneApi.GIFT_EVENT,true);}catch(IOException ignored){}
+    if(!stopped&&pointsRequested)try{points=api.subscribeConfirmed(channel.id,KickPhoneApi.POINTS_EVENT,true);}catch(IOException ignored){}
+    if(!stopped)ready(ids,gifts,points,giftRequested&&gifts.isEmpty()||pointsRequested&&points.isEmpty()?"コメント購読を確認しました。一部の通知購読は未確認です。":"コメント購読を確認しました。");}
    catch(KickPhoneApi.Failure e){fail("購読登録 HTTP "+e.status+"：Webhook設定とイベント権限を確認してください。");}
    catch(Exception e){fail("購読登録を確認できませんでした。Kick側の登録状況を確認してください。");}
   });
  }
- private synchronized void ready(Set<String> ids,String msg)throws Exception{
+ private synchronized void ready(Set<String> ids,Set<String> gifts,Set<String> points,String msg)throws Exception{
   if(stopped)return;KickPhoneWebhook h=webhook;if(h==null)throw new IllegalStateException("listener gone");
-  h.activate(ids);readyIds=Set.copyOf(ids);state(Phase.READY,msg+" 新着コメント待ち。");
+  if(!Collections.disjoint(ids,gifts)||gifts.size()>16){gifts=Set.of();msg="ギフト購読は未確認です。";}
+  if(!Collections.disjoint(ids,points)||points.size()>16){points=Set.of();msg="チャンネルポイント購読は未確認です。";}
+  if(!Collections.disjoint(gifts,points)){gifts=Set.of();points=Set.of();msg="通知購読は未確認です。";}
+  h.activate(ids,gifts,points);readyIds=Set.copyOf(ids);readyGiftIds=Set.copyOf(gifts);readyPointIds=Set.copyOf(points);state(Phase.READY,msg+" 新着コメント待ち。");
   keyRefresh=timers.scheduleWithFixedDelay(()->run(()->{if(!stopped&&api!=null&&webhook==h)try{PublicKey k=api.publicKey();if(!stopped&&webhook==h)h.rotateKey(k);}catch(Exception ignored){} }),1,1,TimeUnit.HOURS);
   platform.afterReady(h.port());
  }
  synchronized void checkSubscription(String token){
   if(!matches(token)||!expected(Phase.READY)||checkingSubscription)return;
-  checkingSubscription=true;KickPhoneWebhook endpoint=webhook;Set<String> ids=readyIds;
+  checkingSubscription=true;KickPhoneWebhook endpoint=webhook;Set<String> ids=readyIds,gifts=readyGiftIds,points=readyPointIds;
   state(Phase.READY,"購読状況を確認中（設定変更なし）");run(()->{
    String msg;try{Set<String> actual=api.subscriptions(channel.id);
     if(actual.isEmpty())msg="購読が見つかりません。停止してWebhook設定を確認してください。";
     else if(!actual.equals(ids))msg="購読が変更されました。停止して接続手順をやり直してください。";
+    else if(!gifts.isEmpty()&&!api.subscriptions(channel.id,KickPhoneApi.GIFT_EVENT).equals(gifts))msg="通常コメント購読は確認済みです。ギフト購読の状況を確認してください。";
+    else if(wantGift&&gifts.isEmpty())msg="通常コメント購読は確認済みです。ギフト購読は未確認です。";
+    else if(!points.isEmpty()&&!api.subscriptions(channel.id,KickPhoneApi.POINTS_EVENT).equals(points)||wantPoints&&points.isEmpty())msg="通常コメント購読は確認済みです。チャンネルポイント購読は未確認です。";
     else msg="購読を確認しました。新着が届かない場合はKick側の配送遅延も考えられます。";
    }catch(Exception e){msg="購読状況を確認できませんでした。";}
    synchronized(this){checkingSubscription=false;if(expected(Phase.READY)&&webhook==endpoint)state(Phase.READY,msg);}

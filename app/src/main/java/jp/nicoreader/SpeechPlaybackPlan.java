@@ -19,7 +19,19 @@ final class SpeechPlaybackPlan {
   List<String> groups=WindowsEquivalentSplit.groups(full);List<byte[]> waves=new ArrayList<>();List<String> calls=new ArrayList<>();int total=44;
   for(String group:groups){
    List<String> safe=plan.spaceFallback==null?baseline:TrustedTagBoundary.apply(part,plan.spaceFallback,trustedTags);
-   Prepared one=renderGroup(engine,part,group,groups.size()==1?safe:null,cancel,plan.spaceRestored);
+   Prepared one=null;
+   // Preserve the original group and its fallback. Try a bounded revised
+   // payload only for a single ordinary dry source group.
+   if(trustedTags&&part.reverb==PcmReverb.NONE&&part.speed==100&&!part.beforeEnabledTag&&groups.size()==1&&
+      plan.spaceRestored&&baseline.size()>1&&plan.groupedLiteralPrimary!=null){
+    String fixed=TrustedTagBoundary.apply(part,Collections.singletonList(plan.groupedLiteralPrimary),true).get(0);
+    int n=group.getBytes(AquesPronunciation.CP932).length,m=fixed.getBytes(AquesPronunciation.CP932).length;
+    if(!fixed.equals(group)&&n==m&&n>120&&n<=capacity(part)&&WindowsEquivalentSplit.groups(fixed).size()==1)try{
+     byte[] wav=engine.synth(part.voice,fixed,part.speed);check(cancel);PcmJoin.channels(wav);
+     one=new Prepared(Collections.singletonList(fixed),wav,"source_group");
+    }catch(IOException|RuntimeException invalid){check(cancel);}
+   }
+   if(one==null)one=renderGroup(engine,part,group,groups.size()==1?safe:null,cancel,plan.spaceRestored);
    if(one.wav.length-44>PcmJoin.MAX_BYTES-total)return new Prepared(groups);
    total+=one.wav.length-44;waves.add(one.wav);calls.addAll(one.calls);
   }
@@ -62,6 +74,15 @@ final class SpeechPlaybackPlan {
   }
   return null;
  }
+ static Prepared tryScriptPrimary(SingleVoice engine,SpeechRules.Part part,SingleVoice.ReadPlan plan,List<String> baseline,boolean trustedTags,BooleanSupplier cancel)throws InterruptedException{
+  check(cancel);
+  if(!trustedTags||plan.scriptPrimary==null||plan.agePrimary!=null||plan.betweenPrimary!=null||baseline.size()!=1||plan.logical!=null||plan.continuous!=null||plan.spaceRestored||plan.nasalRestored||plan.multiLongRestored||plan.leadingSpaceRestored||plan.groupedExclamationRestored||plan.spaceFallback!=null)return null;
+  String prior=baseline.get(0),fixed=TrustedTagBoundary.apply(part,Collections.singletonList(plan.scriptPrimary),true).get(0);
+  int n=prior.getBytes(AquesPronunciation.CP932).length,m=fixed.getBytes(AquesPronunciation.CP932).length;
+  if(fixed.equals(prior)||n!=m||n<1||n>120)return null;
+  try{byte[] wav=engine.synth(part.voice,fixed,part.speed);check(cancel);PcmJoin.channels(wav);wav=PcmReverb.apply(wav,part.reverb);check(cancel);PcmJoin.channels(wav);return new Prepared(Collections.singletonList(fixed),wav,"direct");}
+  catch(IOException|RuntimeException unavailable){check(cancel);return null;}
+ }
  static Prepared prepare(SingleVoice engine,SpeechRules.Part part,SingleVoice.ReadPlan plan,List<String> baseline,boolean trustedTags,BooleanSupplier cancel)throws InterruptedException{
   check(cancel);
   // One proven explicit leading space may cross the ordinary 120-byte
@@ -89,8 +110,41 @@ final class SpeechPlaybackPlan {
     return new Prepared(Collections.singletonList(text),wav,"grouped_exclamation");
    }catch(IOException|RuntimeException invalid){check(cancel);}
   }
+  // Never change grouped or effect routes, and do not replace the old fallback payload.
+  if(trustedTags&&part.reverb==PcmReverb.NONE&&plan.betweenPrimary!=null&&plan.agePrimary==null&&
+     baseline.size()>1&&baseline.size()<=PcmJoin.MAX_CHUNKS&&plan.continuous!=null&&
+     !plan.spaceRestored&&!plan.nasalRestored&&!plan.multiLongRestored&&!plan.leadingSpaceRestored&&
+     !plan.groupedExclamationRestored&&plan.spaceFallback==null){
+   String old=TrustedTagBoundary.apply(part,Collections.singletonList(plan.continuous),true).get(0);
+   String fixed=TrustedTagBoundary.apply(part,Collections.singletonList(plan.betweenPrimary),true).get(0);
+   int n=old.getBytes(AquesPronunciation.CP932).length,m=fixed.getBytes(AquesPronunciation.CP932).length;
+   if(!fixed.equals(old)&&n>120&&m>120&&n<=capacity(part)&&m<=capacity(part)){
+    // Only one simple literal suffix on the verified interval primary.
+    // Failure first retries the original corrected interval primary.
+    if(part.speed==100&&!part.beforeEnabledTag&&plan.betweenScriptPrimary!=null){
+     String combined=TrustedTagBoundary.apply(part,Collections.singletonList(plan.betweenScriptPrimary),true).get(0);
+     if(!combined.equals(fixed)&&combined.getBytes(AquesPronunciation.CP932).length==m)try{
+      byte[] wav=engine.synth(part.voice,combined,part.speed);check(cancel);PcmJoin.channels(wav);
+      return new Prepared(Collections.singletonList(combined),wav,"continuous");
+     }catch(IOException|RuntimeException unavailable){check(cancel);}
+    }
+    try{byte[] wav=engine.synth(part.voice,fixed,part.speed);check(cancel);PcmJoin.channels(wav);
+     return new Prepared(Collections.singletonList(fixed),wav,"continuous");
+    }catch(IOException|RuntimeException unavailable){check(cancel);}
+   }
+  }
+  // This dry ordinary two-shard plan has a source-proven artificial stop only.
+  // A failed bounded continuous call falls through to the unchanged original join.
+  if(trustedTags&&part.reverb==PcmReverb.NONE&&!part.beforeEnabledTag&&plan.twoSentencePrimary!=null&&baseline.size()==2&&plan.logical==null&&plan.continuous==null&&
+     !plan.spaceRestored&&!plan.nasalRestored&&!plan.multiLongRestored&&!plan.leadingSpaceRestored&&!plan.groupedExclamationRestored&&plan.spaceFallback==null){
+   String fixed=TrustedTagBoundary.apply(part,Collections.singletonList(plan.twoSentencePrimary),true).get(0);int n=fixed.getBytes(AquesPronunciation.CP932).length;
+   if(n>120&&n<=capacity(part))try{byte[] wav=engine.synth(part.voice,fixed,part.speed);check(cancel);PcmJoin.channels(wav);return new Prepared(Collections.singletonList(fixed),wav,"continuous");}
+   catch(IOException|RuntimeException invalid){check(cancel);}
+  }
   Prepared age=tryAgePrimary(engine,part,plan,baseline,trustedTags,cancel);
   if(age!=null)return age;
+  Prepared script=tryScriptPrimary(engine,part,plan,baseline,trustedTags,cancel);
+  if(script!=null)return script;
   if(baseline.size()<2&&!plan.nasalRestored&&!plan.multiLongRestored)return null;
   if(BuildConfig.LOCAL_FIXTURE)android.util.Log.i("SingleBouyomi","PREPARE_BEGIN "+baseline.size());
   // Preserve the validated ordinary .56 path. Larger parts and all scoped effects use original-size groups.
@@ -114,6 +168,22 @@ final class SpeechPlaybackPlan {
     byte[] wav=engine.synth(part.voice,text,part.speed);check(cancel);PcmJoin.channels(wav);
     return new Prepared(candidate,wav,"continuous");
    }catch(IOException|RuntimeException invalid){check(cancel);if(BuildConfig.LOCAL_FIXTURE)android.util.Log.i("SingleBouyomi","CONTINUOUS_FALLBACK");}
+  }
+  // Only the planned ordinary dry join may try the same-size corrected
+  // shard. No partially prepared plan plays, and failure retries the old join.
+  if(trustedTags&&part.reverb==PcmReverb.NONE&&(part.speed==60||part.speed==100)&&!part.beforeEnabledTag&&
+     plan.unknownSpanPrimary!=null&&plan.logical==null&&plan.continuous==null&&
+     baseline.size()>1&&baseline.size()<=PcmJoin.MAX_CHUNKS&&!plan.spaceRestored&&!plan.nasalRestored&&
+     !plan.multiLongRestored&&!plan.leadingSpaceRestored&&!plan.groupedExclamationRestored&&plan.spaceFallback==null){
+   List<String> fixed=TrustedTagBoundary.apply(part,plan.unknownSpanPrimary,true);
+   if(fixed.size()==baseline.size()&&!fixed.equals(baseline)){
+    int changes=0;boolean safe=true;for(int i=0;i<fixed.size();i++){
+     int n=baseline.get(i).getBytes(AquesPronunciation.CP932).length,m=fixed.get(i).getBytes(AquesPronunciation.CP932).length;
+     if(n!=m||m<1||m>120)safe=false;if(!fixed.get(i).equals(baseline.get(i)))changes++;
+    }
+    if(safe&&changes==1)try{return new Prepared(fixed,dry(engine,part,fixed,cancel),"pcm_join");}
+    catch(IOException|RuntimeException unavailable){check(cancel);}
+   }
   }
   try{return new Prepared(baseline,dry(engine,part,baseline,cancel),"pcm_join");}
   catch(IOException|RuntimeException invalid){check(cancel);return null;}
